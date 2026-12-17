@@ -21,6 +21,11 @@
     #wait p { margin: 6px 0; color: #5b6573; font-size: 14px; }
     #wait a { color: #1f5fbf; }
     #slow { visibility: hidden; }
+      #gbox { position: fixed; inset: 0; background: rgba(12,26,44,.5); z-index: 20; display: flex; align-items: center; justify-content: center; }
+    #gbox .gcard { background: #fff; border-radius: 18px; padding: 24px; width: min(360px, 92vw); text-align: center; font-family: Poppins, system-ui, sans-serif; box-shadow: 0 30px 80px rgba(18,36,58,.35); }
+    #gbox .gcard p { color: #52677a; font-size: 14px; }
+    #gbox #gbtn { display: flex; justify-content: center; margin: 14px 0; }
+    #gbox button { border: 0; background: none; color: #52677a; cursor: pointer; font: inherit; }
   </style>
 </head>
 <body>
@@ -35,15 +40,44 @@
     var f = document.getElementById('app');
     document.getElementById('direct').href = APP_URL;
     var wait = document.getElementById('wait');
+    var appWin = null, appOrigin = '', googleId = '';
     function hide() { if (wait.classList.contains('gone')) return; wait.classList.add('gone'); setTimeout(function () { wait.style.display = 'none'; }, 300); }
-    // The app says "ready" when its first screen is drawn (login page or dashboard).
+    function sendRoute() { if (appWin && /^#\/[\w-]/.test(location.hash)) appWin.postMessage({ el: 'route', hash: location.hash }, appOrigin); }
+    // The app says "ready" when its first screen is drawn (login page or dashboard). Then it can be sent a page to open
+    // (links from the Chrome extension, e.g. #/capture?d=... or #/new/invoice) and the Google sign-in result.
     window.addEventListener('message', function (e) {
-      if (/\.googleusercontent\.com$|^https:\/\/script\.google\.com$/.test(e.origin) && e.data && e.data.el === 'ready') hide();
+      if (!/\.googleusercontent\.com$|^https:\/\/script\.google\.com$/.test(e.origin) || !e.data) return;
+      if (e.data.el === 'ready') {
+        hide(); appWin = e.source; appOrigin = e.origin; if (e.data.google) googleId = e.data.google;
+        sendRoute();
+        if (location.hash === '#google' && googleId) googleSignIn();
+      }
+      if (e.data.el === 'google-signin') { appWin = e.source; appOrigin = e.origin; if (e.data.clientId) googleId = e.data.clientId; googleSignIn(); }
     });
+    window.addEventListener('hashchange', sendRoute);
+    // Google sign-in runs on this page (Google allows it here) and hands the signed token to the app, which checks it with Google.
+    function googleSignIn() {
+      if (!googleId) return;
+      var box = document.getElementById('gbox');
+      if (!box) {
+        box = document.createElement('div'); box.id = 'gbox';
+        box.innerHTML = '<div class="gcard"><b>Sign in with Google</b><p>Use the Google account your admin added to Everstone CRM.</p><div id="gbtn"></div><button type="button" id="gclose">Cancel</button></div>';
+        document.body.appendChild(box);
+        document.getElementById('gclose').onclick = function () { box.remove(); };
+      }
+      var go = function () {
+        google.accounts.id.initialize({ client_id: googleId, callback: function (r) { box.remove(); if (appWin) appWin.postMessage({ el: 'google-credential', credential: r.credential }, appOrigin); }, ux_mode: 'popup', auto_select: false });
+        google.accounts.id.renderButton(document.getElementById('gbtn'), { theme: 'filled_blue', size: 'large', shape: 'pill', text: 'continue_with', width: 280 });
+      };
+      if (window.google && google.accounts && google.accounts.id) go();
+      else { var s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true; s.onload = go; document.head.appendChild(s); }
+    }
     // Safety net: never keep the loading screen longer than 25 seconds after the frame loads.
     f.addEventListener('load', function () { setTimeout(hide, 25000); });
     setTimeout(function () { document.getElementById('slow').style.visibility = 'visible'; }, 12000);
-    f.src = APP_URL;
+    // A document link (…/everstone-crm/?d=…) opens that document's page; everything else opens the app.
+    var d = new URLSearchParams(location.search).get('d');
+    f.src = APP_URL + (d && /^[A-Za-z0-9]{20,64}$/.test(d) ? '?d=' + d : '');
   </script>
 </body>
 </html>
