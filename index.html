@@ -14,7 +14,8 @@
   <style>
     html, body { margin: 0; height: 100%; background: #f6f7f9; font-family: Arial, Helvetica, sans-serif; color: #101418; }
     #app { position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh; border: 0; display: block; }
-    #wait { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; }
+    #wait { position: fixed; inset: 0; z-index: 2; display: grid; place-items: center; text-align: center; background: #ffffff; transition: opacity .25s; }
+    #wait.gone { opacity: 0; pointer-events: none; }
     #wait img { width: 240px; max-width: 70vw; height: auto; display: block; margin: 0 auto 10px; }
     html { border-top: 4px solid #1a6e91; }
     #wait p { margin: 6px 0; color: #5b6573; font-size: 14px; }
@@ -33,7 +34,14 @@
     var APP_URL = 'https://script.google.com/macros/s/AKfycbzqYodJFHVXu3mwgALi80X7TYx13cQNYbhv2k3gkcIVluBqYQevIf25X-ApydeddWc8/exec';
     var f = document.getElementById('app');
     document.getElementById('direct').href = APP_URL;
-    f.addEventListener('load', function () { setTimeout(function () { document.getElementById('wait').style.display = 'none'; }, 300); });
+    var wait = document.getElementById('wait');
+    function hide() { if (wait.classList.contains('gone')) return; wait.classList.add('gone'); setTimeout(function () { wait.style.display = 'none'; }, 300); }
+    // The app says "ready" when its first screen is drawn (login page or dashboard).
+    window.addEventListener('message', function (e) {
+      if (/\.googleusercontent\.com$|^https:\/\/script\.google\.com$/.test(e.origin) && e.data && e.data.el === 'ready') hide();
+    });
+    // Safety net: never keep the loading screen longer than 25 seconds after the frame loads.
+    f.addEventListener('load', function () { setTimeout(hide, 25000); });
     setTimeout(function () { document.getElementById('slow').style.visibility = 'visible'; }, 12000);
     f.src = APP_URL;
   </script>
