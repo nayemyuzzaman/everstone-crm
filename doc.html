@@ -57,7 +57,8 @@
     * { box-sizing: border-box; }
     body { margin: 0; font: 15px/1.55 Poppins, system-ui, sans-serif; color: var(--ink); background: #edf5f9; }
     .wrap { max-width: 760px; margin: 0 auto; padding: 20px 14px 60px; }
-    .doc { background: #fff; border-radius: 18px; box-shadow: 0 10px 30px rgba(26,69,114,.1); overflow: hidden; }
+    .doc { background: #fff; border-radius: 18px; box-shadow: 0 10px 30px rgba(26,69,114,.1); overflow: hidden; position: relative; }
+    .doc .wm { position: absolute; left: 50%; top: 52%; width: 56%; max-width: 380px; transform: translate(-50%, -50%); pointer-events: none; z-index: 1; }
     .band { background: var(--navy); color: #fff; padding: 22px 24px; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center; }
     .band h1 { margin: 0; font-size: 26px; letter-spacing: .02em; }
     .band .sub { color: var(--gold); font-size: 13px; }
@@ -97,6 +98,20 @@
     .muted { color: var(--slate); font-size: 13px; }
     .foot { text-align: center; color: var(--slate); font-size: 12px; margin-top: 18px; }
     .load { text-align: center; padding: 80px 0; color: var(--slate); }
+    .prop h3 { color: var(--navy); font-size: 17px; margin: 22px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--line); }
+    .prop h3.sub { font-size: 15px; border-bottom: 0; margin-top: 14px; }
+    .prop p { margin: 6px 0; font-size: 14.5px; }
+    .prop ul { margin: 6px 0 10px; padding-left: 20px; font-size: 14.5px; }
+    .prop .cl { margin: 8px 0; font-size: 14.5px; } .prop .cl b { color: var(--navy); }
+    .prop .tw { overflow-x: auto; margin: 10px 0; }
+    .prop table { font-size: 13px; } .prop td.g { background: var(--soft); color: var(--navy); font-weight: 700; font-size: 12px; letter-spacing: .04em; }
+    .prop td.hi, .prop th.hi { background: var(--tint); font-weight: 700; } .prop th.hi { background: var(--gold); color: var(--navy); }
+    .prop .tk { color: var(--good); font-weight: 700; font-size: 16px; }
+    .prop .kv td:first-child { font-weight: 700; width: 38%; }
+    .pkgs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 10px; }
+    .pkg { border: 2px solid var(--line); border-radius: 12px; padding: 10px 12px; cursor: pointer; font-size: 14px; }
+    .pkg.on, .pkg:has(input:checked) { border-color: var(--gold); background: var(--tint); }
+    .pkg .rec { font-size: 11px; background: var(--navy); color: #fff; border-radius: 99px; padding: 1px 7px; }
   </style>
 </head>
 <body>
@@ -113,25 +128,48 @@
         });
       }
       function day(d) { if (!d) return '—'; var x = new Date(d.slice(0, 10) + 'T12:00:00'); return x.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }); }
+      /** Proposal sections as a web page (the same parts as the PDF). */
+      function proposalHtml(P) {
+        var out = '<div class="sec prop">' + (P.tagline ? '<p class="muted">' + esc(P.tagline) + '</p>' : '') + (P.website || P.location ? '<p class="muted">' + [P.website ? 'Website: ' + esc(P.website) : '', P.location ? 'Location: ' + esc(P.location) : ''].filter(Boolean).join(' · ') + '</p>' : '');
+        (P.sections || []).forEach(function (s) {
+          if (s.heading) out += '<h3' + (s.sub ? ' class="sub"' : '') + '>' + esc(s.heading) + '</h3>';
+          (s.paragraphs || []).forEach(function (t) { out += '<p>' + esc(t) + '</p>'; });
+          (s.clauses || []).forEach(function (c) { out += '<div class="cl"><b>' + esc(c.number) + ' ' + esc(c.title) + '</b> — ' + esc(c.text) + '</div>'; });
+          if (s.bullets && s.bullets.length) out += '<ul>' + s.bullets.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>';
+          if (s.rows && s.rows.length) out += '<table class="kv">' + s.rows.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>';
+          if (s.table) {
+            var cols = s.table.columns || [], hi = typeof s.table.highlight === 'number' ? s.table.highlight : -1;
+            out += '<div class="tw"><table><thead><tr>' + cols.map(function (c, i) { return '<th class="' + (i === hi ? 'hi' : '') + (c.align === 'center' ? ' n' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+              (s.table.rows || []).map(function (r) {
+                if (r._group) return '<tr><td class="g" colspan="' + cols.length + '">' + esc(String(r._group).toUpperCase()) + '</td></tr>';
+                return '<tr>' + cols.map(function (c, i) { var v = r[c.key] === undefined ? '' : String(r[c.key]); return '<td class="' + (i === hi ? 'hi' : '') + '"' + (i ? ' style="text-align:center"' : '') + '>' + (/^\s*[\u2713\u2714]\s*$/.test(v) ? '<span class="tk">✓</span>' : esc(v)) + '</td>'; }).join('') + '</tr>';
+              }).join('') + '</tbody></table></div>';
+          }
+        });
+        return out + '</div>';
+      }
       function show(d) {
         var doc = d.doc, isRcp = d.kind === 'receipt', isInv = doc.kind === 'invoice';
-        var title = isRcp ? 'PAYMENT RECEIPT' : isInv ? 'INVOICE' : doc.kind === 'quote' ? 'QUOTATION' : 'SERVICE AGREEMENT';
+        var title = isRcp ? 'PAYMENT RECEIPT' : isInv ? 'INVOICE' : doc.kind === 'quote' ? 'QUOTATION' : doc.kind === 'proposal' && d.proposal ? d.proposal.title : 'SERVICE AGREEMENT';
+        var P = d.proposal || null;
         var stateTxt = { paid: 'PAID', partial: 'PARTIALLY PAID', overdue: 'OVERDUE', sent: 'DUE', accepted: 'ACCEPTED', declined: 'DECLINED', converted: 'ACCEPTED', expired: 'EXPIRED', refunded: 'REFUNDED', cancelled: 'CANCELLED' }[doc.state] || String(doc.state || '').toUpperCase();
-        var h = '<div class="doc"><div class="band"><div><h1>' + title + '</h1><div class="sub">' + esc(doc.title || '') + '</div></div><div class="co">' +
+        var h = '<div class="doc">' + (d.company.watermark && /^data:image\//.test(d.company.logo || '') ? '<img class="wm" alt="" style="opacity:' + (d.company.watermark / 100) + '" src="' + esc(d.company.logo) + '">' : '') + '<div class="band"><div><h1>' + title + '</h1><div class="sub">' + esc(doc.title || '') + '</div></div><div class="co">' +
           (d.company.logoDark && /^data:image\//.test(d.company.logoDark) ? '<img src="' + esc(d.company.logoDark) + '" alt="">' : d.company.logo && /^data:image\//.test(d.company.logo) ? '<img class="mono" src="' + esc(d.company.logo) + '" alt="">' : '') + '<b>' + esc(d.company.name) + '</b>' + esc([d.company.website, d.company.email, d.company.phone].filter(Boolean).join(' · ')) + '</div></div>' +
           '<div class="meta"><div><small>' + (isRcp ? 'RECEIPT NO.' : 'NUMBER') + '</small><b>' + esc(doc.number) + '</b></div><div><small>DATE</small><b>' + esc(day(doc.issue_date || doc.date)) + '</b></div>' +
           (doc.due_date ? '<div><small>' + (isInv ? 'DUE DATE' : 'VALID UNTIL') + '</small><b>' + esc(day(doc.due_date)) + '</b></div>' : '') + '<div><small>STATUS</small><b>' + esc(stateTxt) + '</b></div></div>' +
           '<div class="sec"><div class="muted">' + (isRcp ? 'Received from' : 'For') + '</div><b>' + esc(doc.client) + '</b></div>';
-        if (doc.lines) h += '<div class="sec"><table><thead><tr><th>DESCRIPTION</th><th class="n">QTY</th><th class="n">AMOUNT</th></tr></thead><tbody>' + doc.lines.map(function (l) { return '<tr><td><b>' + esc(l.description) + '</b>' + (l.detail ? '<small>' + esc(l.detail) + '</small>' : '') + '</td><td class="n">' + esc(l.qty) + '</td><td class="n"><b>' + esc(l.amount) + '</b></td></tr>'; }).join('') + '</tbody></table></div>';
-        h += '<div class="total"><span>' + (isRcp ? 'AMOUNT RECEIVED' : 'TOTAL AMOUNT') + '</span><b>' + esc(doc.total || doc.amount) + '</b></div>';
+        if (P) h += proposalHtml(P);
+        if (doc.lines && !P) h += '<div class="sec"><table><thead><tr><th>DESCRIPTION</th><th class="n">QTY</th><th class="n">AMOUNT</th></tr></thead><tbody>' + doc.lines.map(function (l) { return '<tr><td><b>' + esc(l.description) + '</b>' + (l.detail ? '<small>' + esc(l.detail) + '</small>' : '') + '</td><td class="n">' + esc(l.qty) + '</td><td class="n"><b>' + esc(l.amount) + '</b></td></tr>'; }).join('') + '</tbody></table></div>';
+        if (!P) h += '<div class="total"><span>' + (isRcp ? 'AMOUNT RECEIVED' : 'TOTAL AMOUNT') + '</span><b>' + esc(doc.total || doc.amount) + '</b></div>';
         if (isInv && doc.balanceRaw > 0 && doc.paid !== 'Tk. 0') h += '<div class="row2"><span>Paid</span><b>' + esc(doc.paid) + '</b></div><div class="row2"><span>Balance due</span><b style="color:var(--bad)">' + esc(doc.balance) + '</b></div>';
         if (isRcp || doc.state === 'paid') h += '<div class="sec"><span class="stamp">PAID</span></div>';
         if (d.payment && d.payment.length) h += '<div class="box"><h3>HOW TO PAY</h3>' + d.payment.map(function (r) { return '<div>' + (r[0] ? '<b>' + esc(r[0]) + ':</b> ' : '') + esc(r[1]) + '</div>'; }).join('') + '</div>';
         h += '<div class="actions"><button class="btn primary" id="dl">⬇ Download PDF</button>' + (d.company.phone ? '<a class="btn" href="https://wa.me/' + esc(String(d.company.phone).replace(/\D/g, '')) + '" target="_blank" rel="noopener">💬 WhatsApp us</a>' : '') + '</div></div>';
         if (d.accepted) h += '<div class="card"><div class="ok">✅ Accepted and signed by ' + esc(d.accepted.name) + ' on ' + esc(day(d.accepted.at)) + '. Thank you!</div></div>';
         else if (d.canAccept) h += '<div class="card" id="acc"><h2>Accept & sign</h2><div class="muted">Type your full name and sign below. This is your online signature on ' + esc(doc.number) + '.</div>' +
+          (P ? '<p><b>Your package</b></p><div class="pkgs">' + P.packages.map(function (p) { return '<label class="pkg' + (p.key === P.selected ? ' on' : '') + '"><input type="radio" name="pkg" value="' + esc(p.key) + '"' + (p.key === P.selected ? ' checked' : '') + '> <b>' + esc(p.name) + '</b>' + (p.key === P.recommended && p.key !== P.selected ? ' <span class="rec">recommended</span>' : '') + '<br><span class="muted">' + esc(p.price) + '</span></label>'; }).join('') + '</div>' : '') +
           '<p><input type="text" id="nm" placeholder="Your full name" autocomplete="name"></p><canvas id="pad" width="600" height="150"></canvas><div class="muted">Sign with your finger or mouse (optional). <a href="#" id="clr">Clear</a></div>' +
-          '<p><label><input type="checkbox" id="agree"> I have read this ' + (doc.kind === 'quote' ? 'quotation' : 'agreement') + ' and I accept it.</label></p>' +
+          '<p><label><input type="checkbox" id="agree"> I have read this ' + (doc.kind === 'quote' ? 'quotation' : doc.kind === 'proposal' ? 'proposal and the service agreement' : 'agreement') + ' and I accept it.</label></p>' +
           '<div class="actions" style="padding:0"><button class="btn gold" id="acceptBtn">✍ Accept & sign</button><button class="btn" id="declineBtn">Decline</button></div><div id="accMsg"></div></div>';
         h += '<div class="foot">Sent securely by ' + esc(d.company.name) + ' · Everstone CRM</div>';
         app.innerHTML = h;
@@ -156,7 +194,8 @@
           var msg = document.getElementById('accMsg');
           var send = function (decline) {
             var nm = document.getElementById('nm').value.trim();
-            var args = { name: nm, agree: document.getElementById('agree').checked, signature: drew ? pad.toDataURL('image/png') : '', decline: decline };
+            var pk = document.querySelector('input[name=pkg]:checked');
+            var args = { package: pk ? pk.value : '', name: nm, agree: document.getElementById('agree').checked, signature: drew ? pad.toDataURL('image/png') : '', decline: decline };
             if (decline) { args.agree = true; args.name = nm || 'Client'; args.reason = prompt('Could you tell us why? (optional)') || ''; }
             msg.innerHTML = '<p class="muted">Saving…</p>';
             call('share.accept', args).then(function (r) { msg.innerHTML = '<p class="ok">' + (r.declined ? 'Thank you — we have noted your answer.' : '✅ Thank you, ' + esc(r.name) + '! Your acceptance is saved and the agency has been told.') + '</p>'; document.getElementById('acceptBtn').disabled = true; document.getElementById('declineBtn').disabled = true; })

@@ -593,7 +593,7 @@ input, select, textarea { border-radius: 10px !important; }
   <script>
     /* Company logo and colour for the very first screen (filled in by the server), so the page never flashes a plain "E". */
     window.EL_BRAND = ((window.EL_STATIC.info || {}).brand || null);
-    window.EL_BOOT = (function () { var i = window.EL_STATIC.info || {}; return { setup: i.setup !== false, brand: i.brand || null, version: "2.0.0", publicUrl: i.publicUrl || 'https://nayemyuzzaman.github.io/everstone-crm/', googleClientId: i.googleClientId || '', fast: true }; })();
+    window.EL_BOOT = (function () { var i = window.EL_STATIC.info || {}; return { setup: i.setup !== false, brand: i.brand || null, version: "2.1.0", publicUrl: i.publicUrl || 'https://nayemyuzzaman.github.io/everstone-crm/', googleClientId: i.googleClientId || '', fast: true }; })();
     (function () {
       var b = window.EL_BRAND, s = document.getElementById('bootSplash');
       if (!s) return;
@@ -1248,7 +1248,7 @@ var App = (function () {
     'collections.matrix': 1, 'recurringInvoices.list': 1, 'signatures.list': 1, 'activity.list': 1, 'reports.charges': 1, 'notifications.mine': 1,
     'kpi.scorecard': 1, 'kpi.mine': 1, 'kpi.team': 1, 'keywords.list': 1, 'workspaces.list': 1, 'workspace.mine': 1, 'history.mine': 1 };
   // Calls that read only (never clear the memory).
-  var READONLY = { 'batch': 1, 'data.overview': 1, 'data.rows': 1, 'boot.info': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
+  var READONLY = { 'batch': 1, 'invoices.lastUsed': 1, 'data.overview': 1, 'data.rows': 1, 'boot.info': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
     'users.loginLog': 1, 'invoices.fromBills': 1, 'invoices.pdf': 1, 'invoices.whatsapp': 1, 'reports.exportCycle': 1, 'reports.partnerPdf': 1, 'reports.yearlyPdf': 1,
     'reports.receiptPdf': 1, 'reports.statementPdf': 1, 'reports.voucherPdf': 1, 'portal.receiptPdf': 1, 'portal.statementPdf': 1, 'portal.invoicePdf': 1, 'ai.chat': 1,
     'presence.ping': 1, 'activity.heartbeat': 1, 'docs.pdf': 1, 'docs.model': 1, 'portal.docPdf': 1, 'work.payslip': 1, 'work.task': 1, 'history.record': 1, 'live.list': 1,
@@ -2298,7 +2298,7 @@ var App = (function () {
     fundName: fundName, poolOptions: poolOptions, userName: userName, setting: setting, cycleLabel: cycleLabel, cycleRow: cycleRow, cycleClosed: cycleClosed,
     icon: icon, toast: toast, modal: modal, previewPdf: previewPdf, confirm: confirmBox, form: form, uploadIfAny: uploadIfAny, table: table, pager: pager, skeleton: skeleton,
     badge: badge, statusBadge: statusBadge, kpi: kpi, seriesColor: seriesColor, stackBar: stackBar, hBars: hBars, columns: columns, axisMoney: axisMoney,
-    download: download, csv: csv, view: view, go: go, refresh: refresh, reloadBoot: reloadBoot, pageHead: pageHead, closedBanner: closedBanner,
+    download: download, csv: csv, view: view, go: go, refresh: refresh, clearCache: function () { cacheClear(); }, switchCompany: function (id, path) { switchCompany(id); if (path) setTimeout(function () { go(path); }, 1200); }, reloadBoot: reloadBoot, pageHead: pageHead, closedBanner: closedBanner,
     popMenu: popMenu, logout: logout, logoutAll: logoutAll, toggleTheme: toggleTheme, optList: optList, applyTheme: applyTheme, render: render,
     afterLogin: afterLogin, showLogin: function (m) { if (!S.token) showLogin(m); }, parse: parse, inNav: inNav, closeSidebar: closeSidebar,
     forms: {}
@@ -4831,14 +4831,14 @@ var App = (function () {
   /** Card on the client page: the client's invoices and quotations. */
   A.invoicesCard = function (host, c) {
     var card = el(String(html`<div class="card"><div class="card-head"><h3>Invoices and quotations</h3>
-      ${A.can('editor') ? html`<div class="row nowrap"><button class="btn sm" type="button" data-iv="quote">${A.icon('plus', 16)} Quote</button><button class="btn sm" type="button" data-iv="invoice">${A.icon('plus', 16)} Invoice</button></div>` : ''}</div><div data-iv="list">${raw(A.skeleton(0))}</div></div>`));
+      ${A.can('editor') ? html`<div class="row nowrap"><button class="btn sm" type="button" data-iv="proposal">${A.icon('plus', 16)} Proposal</button><button class="btn sm" type="button" data-iv="quote">${A.icon('plus', 16)} Quote</button><button class="btn sm" type="button" data-iv="invoice">${A.icon('plus', 16)} Invoice</button></div>` : ''}</div><div data-iv="list">${raw(A.skeleton(0))}</div></div>`));
     host.appendChild(card);
-    $$('button[data-iv]', card).forEach(function (b) { b.onclick = function () { F.invoice({ kind: b.getAttribute('data-iv'), client_id: c.id }); }; });
-    Promise.all([A.rpc('invoices.list', { kind: 'invoice', client_id: c.id }), A.rpc('invoices.list', { kind: 'quote', client_id: c.id })]).then(function (r) {
-      var rows = r[0].rows.concat(r[1].rows).sort(function (x, y) { return x.issue_date < y.issue_date ? 1 : -1; }).slice(0, 15);
+    $$('button[data-iv]', card).forEach(function (b) { b.onclick = function () { if (b.getAttribute('data-iv') === 'proposal') A.proposalForm({ client_id: c.id, body_json: JSON.stringify({ website: c.website || '' }) }); else F.invoice({ kind: b.getAttribute('data-iv'), client_id: c.id }); }; });
+    Promise.all([A.rpc('invoices.list', { kind: 'invoice', client_id: c.id }), A.rpc('invoices.list', { kind: 'quote', client_id: c.id }), A.rpc('invoices.list', { kind: 'proposal', client_id: c.id }), A.rpc('invoices.list', { kind: 'agreement', client_id: c.id })]).then(function (r) {
+      var rows = r[0].rows.concat(r[1].rows).concat(r[2].rows).concat(r[3].rows).sort(function (x, y) { return x.issue_date < y.issue_date ? 1 : -1; }).slice(0, 15);
       var box = $('[data-iv=list]', card); box.innerHTML = '';
       box.appendChild(A.table({ rows: rows, empty: 'None yet.', onRow: function (x) { A.go('/invoice/' + x.id); }, cols: [
-        { label: 'Number', lead: true, render: function (x) { return html`<b class="mono" style="font-size:13px">${x.number}</b>${x.kind === 'quote' ? html` <span class="tiny muted">quote</span>` : ''}`; } },
+        { label: 'Number', lead: true, render: function (x) { return html`<b class="mono" style="font-size:13px">${x.number}</b>${x.kind !== 'invoice' ? html` <span class="tiny muted">${x.kind === 'quote' ? 'quote' : x.kind}</span>` : ''}${A.promiseChip ? A.promiseChip(x) : ''}`; } },
         { label: 'Date', render: function (x) { return A.date(x.issue_date); } }, { label: 'Total', money: true, key: 'total' },
         { label: 'Status', render: function (x) { return stateBadge(x.state); } }] }));
     }).catch(function () { $('[data-iv=list]', card).innerHTML = ''; });
@@ -4918,6 +4918,11 @@ var App = (function () {
 
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
+    { v: '2.1.0', date: '2026-12-19', items: [
+      'Invoices: To collect / Overdue / Part paid / Promised / Paid tabs; “✓ Paid?” (record the payment or only mark it paid, then the receipt), “⚡ Paid in full today”, the client’s promise to pay with reminders, delete.',
+      'Proposal & Service Agreement with BASIC, ADVANCED, PREMIUM and CUSTOM packages; tick the chosen one; the client chooses and signs online; then start the monthly invoice in one click. Every text is in Sales → Proposal template.',
+      'Fill in a client from their website or Google Business Profile link; the Chrome extension 2.2 makes a proposal or agreement from any page.',
+      'Copy any document to another company; a faint logo in the middle of every PDF page.'] },
     { v: '2.0.0', date: '2026-12-17', items: [
       'View every PDF before you download it; Settings → Data & backups: see, delete many at once, bring back, or start fresh after a full copy in Drive; Money → Accounts: profit and loss by month; the app opens in under a second.',
       'Google: Settings → Google (Client ID from the JSON file, direct links to every Google Cloud step, sign-in options by role); tasks go to each person’s Google Calendar; a booking page where clients pick a free time and get a Meet link, e-mails and reminders.',
@@ -5328,7 +5333,9 @@ var App = (function () {
       ['capture', 'Capture a website', 'Turn the site you are on into a lead or invoice', 'capture'],
       ['bookings', 'Bookings', 'Your booking page and the meetings clients booked', 'calendar']] },
       { title: 'Documents', items: [
-        ['quotes', 'Quotations & agreements', 'Prices and contracts the client accepts online', 'doc']] }] },
+        ['quotes', 'Quotations & agreements', 'Prices and contracts the client accepts online', 'doc'],
+        ['proposals', 'Proposals', 'Proposal & service agreement with packages', 'doc'],
+        ['proposal-template', 'Proposal template', 'Every text, package and price of your proposal', 'doc']] }] },
     { key: 'money', label: 'Money', icon: 'in', groups: [{ title: 'Income', items: [
       ['accounts', 'Accounts (profit & loss)', 'Money in, money out, profit by month, to collect', 'reports'],
       ['invoices', 'Invoices', 'Numbered invoices, links, reminders, PDF', 'doc'],
@@ -5581,6 +5588,7 @@ var App = (function () {
         F.invoice && A.can('editor') ? ['New invoice', 'Create a numbered invoice', 'doc', function () { F.invoice({ kind: 'invoice' }); }] : null,
         F.invoice && A.can('editor') ? ['New quotation', 'Prices the client can accept online', 'doc', function () { F.invoice({ kind: 'quote' }); }] : null,
         F.invoice && A.can('editor') ? ['New service agreement', 'A contract with signatures', 'doc', function () { F.invoice({ kind: 'agreement' }); }] : null,
+        A.proposalForm && A.can('editor') ? ['New proposal & agreement', 'Packages, prices, terms — the client chooses and signs', 'doc', function () { A.proposalForm({}); }] : null,
         F.payment && A.can('editor') ? ['Record a payment', 'Money received → receipt', 'in', function () { F.payment(); }] : null,
         F.expense && A.can('editor') ? ['Add an expense', 'A cost with a voucher', 'out', function () { F.expense(); }] : null,
         F.client && A.can('editor') ? ['New client', 'Add someone you work for', 'clients', function () { F.client(); }] : null,
@@ -7004,7 +7012,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
                 var doc = window.__demoViewer.replace(/<\?!=\s*tokenJson\s*\?>/, JSON.stringify(tok)).replace('<head>', '<head><script>window.google = parent.google;<\/script>');
                 var fr = el('<iframe style="width:100%;height:72vh;border:1px solid var(--line);border-radius:12px;background:#edf5f9"></iframe>');
                 fr.srcdoc = doc;
-                A.modal({ title: 'The client link (' + r.url + ')', body: fr, wide: true, onClose: function () { A.render({ quiet: true }); } });
+                A.modal({ title: 'The client link (' + r.url + ')', body: fr, wide: true, onClose: function () { A.clearCache(); A.render({ quiet: true }); } });
               }).catch(A.fail);
               return;
             }
@@ -7054,11 +7062,12 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
   var qTab = 'quote';
   A.view('quotes', {
     title: 'Quotations & agreements', icon: 'doc', group: 'CRM', level: 'viewer',
-    render: function (v) {
+    render: function (v, ctx) {
+      if (ctx && ctx.query && ctx.query.tab) qTab = ctx.query.tab;
       return A.rpc('invoices.list', { kind: qTab }).then(function (d) {
-        v.innerHTML = String(html`<div class="stack">${A.pageHead(raw('Quotations <span class="hl">&amp; agreements</span>'), 'Prices and contracts your clients accept and sign online', A.can('editor') ? html`<button class="btn" type="button" data-a="agr">${A.icon('plus')} Agreement</button><button class="btn primary" type="button" data-a="q">${A.icon('plus')} Quotation</button>` : '')}
+        v.innerHTML = String(html`<div class="stack">${A.pageHead(raw('Quotations <span class="hl">&amp; agreements</span>'), 'Prices and contracts your clients accept and sign online', A.can('editor') ? html`<button class="btn" type="button" data-a="agr">${A.icon('plus')} Agreement</button><button class="btn" type="button" data-a="q">${A.icon('plus')} Quotation</button><button class="btn primary" type="button" data-a="prop">${A.icon('plus')} Proposal &amp; agreement</button>` : '')}
           ${guide('A quotation is a price offer. An agreement is the service contract with both signatures. Send the client link: they open it, read it, and press Accept & sign. You get a notification.', 'When it is accepted, open it and press “Turn into invoice”.')}
-          <div class="pill-tabs"><button type="button" data-t="quote" class="${qTab === 'quote' ? 'on' : ''}">Quotations</button><button type="button" data-t="agreement" class="${qTab === 'agreement' ? 'on' : ''}">Agreements</button></div>
+          <div class="pill-tabs"><button type="button" data-t="quote" class="${qTab === 'quote' ? 'on' : ''}">Quotations</button><button type="button" data-t="agreement" class="${qTab === 'agreement' ? 'on' : ''}">Agreements</button><button type="button" data-t="proposal" class="${qTab === 'proposal' ? 'on' : ''}">Proposals</button></div>
           <div class="card">${A.tblSlot({ rows: d.rows, empty: 'Nothing yet.', onRow: function (r) { A.go('/invoice/' + r.id); }, cols: [
             { label: 'Number', lead: true, render: function (r) { return html`<b>${r.number}</b><div class="tiny muted">${r.title || ''}</div>`; } }, { label: 'Client', key: 'client_name' },
             { label: 'Date', render: function (r) { return A.date(r.issue_date); } }, { label: 'Total', money: true, key: 'total' },
@@ -7066,6 +7075,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
         $$('[data-t]', v).forEach(function (b) { b.onclick = function () { qTab = b.getAttribute('data-t'); A.render(); }; });
         var a1 = $('[data-a=q]', v); if (a1) a1.onclick = function () { F.invoice({ kind: 'quote' }); };
         var a2 = $('[data-a=agr]', v); if (a2) a2.onclick = function () { F.invoice({ kind: 'agreement' }); };
+        var a3 = $('[data-a=prop]', v); if (a3) a3.onclick = function () { A.proposalForm({}); };
       });
     }
   });
@@ -7216,12 +7226,15 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
             <label class="check"><input type="checkbox" name="doc_show_qr"${raw(s.doc_show_qr === '1' ? ' checked' : '')}> <span>QR code to the online copy</span></label>
             <label class="check"><input type="checkbox" name="doc_show_stamp"${raw(s.doc_show_stamp === '1' ? ' checked' : '')}> <span>PAID stamp on paid documents</span></label>
             <label class="field"><span>Default signature</span><select name="doc_signer_id"><option value="">The one marked default</option></select><small><a href="#" data-go="/signatures">Manage signatures</a></small></label>
+            <label class="field"><span>Faint logo in the middle of every page (watermark)</span><select name="doc_watermark"><option value="on"${raw(s.doc_watermark !== 'off' ? ' selected' : '')}>On (professional, recommended)</option><option value="off"${raw(s.doc_watermark === 'off' ? ' selected' : '')}>Off</option></select></label>
+            <label class="field"><span>How strong the watermark is: <b data-wmv>${s.doc_watermark_opacity || 6}%</b></span><input type="range" name="doc_watermark_opacity" min="2" max="15" step="1" value="${s.doc_watermark_opacity || 6}"></label>
             <label class="field"><span>Logo on the dark band</span><select name="doc_logo_on_dark"><option value="white"${raw(s.doc_logo_on_dark !== 'original' ? ' selected' : '')}>White version (clean, recommended)</option><option value="original"${raw(s.doc_logo_on_dark === 'original' ? ' selected' : '')}>Original colours</option></select>
               <small>${S.boot.company.logo_url ? html`<span style="display:inline-flex;gap:8px;align-items:center;background:var(--navy);padding:6px 10px;border-radius:8px;margin-top:6px"><img data-wl alt="" style="height:26px"></span>` : 'Upload a logo in Settings first.'}</small></label></div></div>
           <div class="row"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-a="sample">Download a sample invoice PDF</button></div>
         </form></div>`);
       var f = $('[data-f]', v);
       A.rpc('signatures.list', {}).then(function (sigs) { sigs.forEach(function (g) { var o = el('<option></option>'); o.value = g.id; o.textContent = g.name; if (g.id === s.doc_signer_id) o.selected = true; f.doc_signer_id.appendChild(o); }); }).catch(function () {});
+      f.doc_watermark_opacity.oninput = function () { $('[data-wmv]', v).textContent = this.value + '%'; };
       var wl = $('[data-wl]', v);
       if (wl) { if (S.boot.company.logo_dark_url) wl.src = S.boot.company.logo_dark_url; else A.whiteLogo(S.boot.company.logo_url).then(function (w) { if (w) wl.src = w; }); }
       $$('.theme-card', v).forEach(function (c) { c.onclick = function () { $$('.theme-card', v).forEach(function (x) { x.classList.remove('on'); }); c.classList.add('on'); $('input', c).checked = true; }; });
@@ -7232,6 +7245,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
         var th = f.querySelector('[name=doc_theme]:checked'); data.doc_theme = th ? th.value : (s.doc_theme || 'classic');
         data.doc_show_qr = f.doc_show_qr.checked ? '1' : ''; data.doc_show_stamp = f.doc_show_stamp.checked ? '1' : '';
         data.doc_logo_on_dark = f.doc_logo_on_dark.value;
+        data.doc_watermark = f.doc_watermark.value; data.doc_watermark_opacity = f.doc_watermark_opacity.value;
         var lg = S.boot.company.logo_url;
         (lg && !S.boot.company.logo_dark_url ? A.whiteLogo(lg).then(function (w) { return w ? A.rpc('company.saveLogo', { logo: lg, logo_dark: w, color: S.boot.company.color }) : null; }) : Promise.resolve())
           .then(function () { return A.rpc('settings.save', data); }).then(function () { A.toast('Saved. New PDFs use this design.'); return A.reloadBoot(); }).catch(A.fail);
@@ -7437,7 +7451,9 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
         ${match ? html`<div class="alert info">A client called <b>${match.name}</b> already exists. <a href="#" data-go="/client/${match.id}">Open it</a></div>` : ''}
         <div class="grid g4">
           <button class="btn primary" type="button" data-c="lead">${A.icon('leads')} Save as lead</button><button class="btn" type="button" data-c="client">${A.icon('clients')} Save as client</button>
-          <button class="btn" type="button" data-c="invoice">${A.icon('doc')} Make invoice</button><button class="btn" type="button" data-c="quotation">${A.icon('doc')} Make quotation</button></div></div>`);
+          <button class="btn" type="button" data-c="invoice">${A.icon('doc')} Make invoice</button><button class="btn" type="button" data-c="quotation">${A.icon('doc')} Make quotation</button>
+          ${A.proposalForm ? html`<button class="btn gold" type="button" data-c="proposal">${A.icon('doc')} Make proposal &amp; agreement</button>` : ''}<button class="btn" type="button" data-c="agreement">${A.icon('doc')} Make service agreement</button></div>
+        <div class="small muted">Making a document for another company? Choose the company at the top first — its logo, payment details and texts are used.</div></div>`);
       var phone = (d.phones || [])[0] || '', email = (d.emails || [])[0] || '';
       var note = ['Captured from ' + (d.url || d.website || 'a website') + ' on ' + A.today(), d.description || '', Object.keys(socials).filter(function (k) { return socials[k]; }).map(function (k) { return k + ': ' + socials[k]; }).join('\n')].filter(Boolean).join('\n');
       v.addEventListener('click', function (e) {
@@ -7445,8 +7461,14 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
         var k = b.getAttribute('data-c');
         if (k === 'lead') F.lead({ name: d.name, company: d.name, phone: phone, email: email, source: 'Website', notes: note, country: d.country || '' });
         if (k === 'client') F.client({ name: d.name, phone: phone, email: email, website: d.website || '', address: d.address || '', country: d.country || 'Bangladesh', notes: note, source: 'Website' });
-        if (k === 'invoice' || k === 'quotation') {
-          var base = { kind: k === 'invoice' ? 'invoice' : 'quote' };
+        var place = [d.city, d.country].filter(Boolean).join(', ') || (d.address ? String(d.address).split(',').slice(-2).join(',').trim() : '');
+        if (k === 'proposal') {
+          A.proposalForm(match ? { client_id: match.id, body_json: JSON.stringify({ website: d.website || d.url || '', location: place }) }
+            : { bill_to_json: JSON.stringify({ name: d.name, email: email, phone: phone, website: d.website || '', address: d.address || '' }), body_json: JSON.stringify({ website: d.website || (d.source === 'maps' ? d.url : '') || '', location: place }) });
+          return;
+        }
+        if (k === 'invoice' || k === 'quotation' || k === 'agreement') {
+          var base = { kind: k === 'invoice' ? 'invoice' : k === 'agreement' ? 'agreement' : 'quote' };
           if (match) base.client_id = match.id; else base.bill_to = { name: d.name, email: email, phone: phone, website: d.website || '', address: d.address || '' };
           F.invoice(base);
         }
@@ -8280,6 +8302,507 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
         }).then(function () { A.go(A.homePath()); }).catch(function (e) { err.textContent = e.message; err.classList.remove('hidden'); b.disabled = false; b.textContent = 'Delete and start fresh'; });
       } }] });
   }
+})();
+</script>
+
+  <style>
+  .ivtabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .ivtabs button { border: 1px solid var(--line-2); background: var(--surface); border-radius: 99px; padding: 6px 12px; font: 600 13px var(--font, inherit); cursor: pointer; color: var(--ink); }
+  .ivtabs button.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+  .ivtabs button .n { opacity: .7; margin-left: 4px; font-weight: 500; }
+  .ivact { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: nowrap; }
+  .ivact .btn { padding: 4px 9px; min-height: 30px; font-size: 12.5px; }
+  .promise-chip { display: inline-block; margin-top: 3px; font-size: 11.5px; font-weight: 600; border-radius: 6px; padding: 1px 7px; background: #fff4dc; color: #8a5a00; }
+  .promise-chip.missed { background: #fdeceb; color: #b42318; }
+  .collect-card { border-left: 4px solid var(--navy); }
+  .collect-card .big { font-size: 24px; font-weight: 700; }
+</style>
+<script>
+(function () {
+  var A = App, S = A.S, html = A.html, raw = A.raw, $ = A.$, $$ = A.$$, el = A.el, L = Ledger;
+  var money = function (p) { return A.money(p); };
+
+  // ============================================================ dialogs ==
+  /** "Paid?": record the money (default) or only mark the invoice paid; show the receipt after. */
+  A.markPaid = function (inv, done) {
+    A.rpc('invoices.lastUsed', {}).catch(function () { return {}; }).then(function (last) {
+      var s = S.boot.settings || {};
+      A.form({ title: 'Paid? — ' + inv.number, intro: 'Still due: ' + L.fmt(inv.balance) + (inv.promise ? ' · promised ' + A.date(inv.promise.date) : ''), fields: [
+        { name: 'quick_html', type: 'html', full: true, html: '<button type="button" class="btn gold" data-quick style="width:100%">⚡ Paid in full today — no questions (' + A.esc(last.method || 'last method') + ')</button><div class="tiny muted" style="margin:6px 0 2px">…or fill in the details:</div>' },
+        { name: 'amount', label: 'Amount received', type: 'money', value: A.moneyIn(inv.balance), required: true },
+        { name: 'date', label: 'Date', type: 'date', value: A.today(), required: true },
+        { name: 'method', label: 'How it came', type: 'select', options: s.payment_methods || [], value: last.method || '', show: function (x) { return x.record; } },
+        { name: 'collector', label: 'Who holds this money now?', type: 'select', options: A.holderOptions(true), value: last.collector || '', show: function (x) { return x.record; } },
+        { name: 'pay_account', label: 'Account / number it came to (optional)', value: last.pay_account || '', placeholder: 'e.g. bKash Merchant 017…', show: function (x) { return x.record; } },
+        { name: 'note', label: 'Note (optional)', placeholder: 'e.g. Paid by the owner, transaction ID …' },
+        { name: 'record', label: 'Add it to Payments received (recommended)', type: 'checkbox', value: '1', full: true },
+        { name: 'receipt', label: 'Show the money receipt after saving (view, then download or send)', type: 'checkbox', value: '1', full: true, show: function (x) { return x.record; } },
+        { name: 'manual_html', type: 'html', full: true, html: '<div class="alert info small"><div class="grow">Only the invoice will be marked paid. Add the payment yourself later in Money → Payments, if you want it in the accounts.</div></div>', show: function (x) { return !x.record; } }
+      ], onSubmit: function (x) {
+        return A.rpc('invoices.markPaid', { id: inv.id, amount: x.amount, date: x.date, method: x.method, collector: x.collector, pay_account: x.pay_account, note: x.note, record: !!x.record, receipt: !!(x.record && x.receipt) })
+          .then(function (r) { A.toast(x.record ? 'Payment saved' + (r.payment && r.payment.receipt_no ? ' · receipt ' + r.payment.receipt_no : '') + '.' : 'Invoice marked paid.'); if (r.receipt) A.download(r.receipt); if (done) done(r); });
+      }, onChange: function (cur, body) {
+        var q = body.querySelector('[data-quick]');
+        if (q && !q.bound) { q.bound = true; q.onclick = function () { q.disabled = true; A.quickPaid(inv, function (r) { var m = body.closest('.modal-back'); if (m) m.remove(); if (done) done(r); }); }; }
+      } });
+      // bind the quick button straight away (onChange runs on the first input)
+      setTimeout(function () { var q = document.querySelector('.modal [data-quick]'); if (q && !q.bound) { q.bound = true; q.onclick = function () { q.disabled = true; A.quickPaid(inv, function (r) { var m = q.closest('.modal-back'); if (m) m.remove(); if (done) done(r); }); }; } }, 50);
+    });
+  };
+  /** One click: the whole rest, today, the last method and holder, then the receipt. */
+  A.quickPaid = function (inv, done) {
+    return A.rpc('invoices.markPaid', { id: inv.id, quick: true, receipt: true }).then(function (r) {
+      A.toast('Paid in full · receipt ' + ((r.payment && r.payment.receipt_no) || '') + '.');
+      if (r.receipt) A.download(r.receipt);
+      if (done) done(r);
+    }).catch(A.fail);
+  };
+  A.promiseForm = function (inv, done) {
+    var hist = []; try { hist = JSON.parse(inv.promises_json || '[]'); } catch (e) { hist = []; }
+    A.form({ title: 'Client promised to pay — ' + inv.number, intro: 'Still due: ' + L.fmt(inv.balance) + '. Reminders wait until this date; if it passes unpaid you see “promise missed”.', fields: [
+      { name: 'date', label: 'Will pay on', type: 'date', value: (inv.promise && inv.promise.date) || L.addDays(A.today(), 3), required: true },
+      { name: 'all', label: 'Everything at once', type: 'checkbox', value: inv.promise && inv.promise.amount ? '' : '1' },
+      { name: 'amount', label: 'Amount promised', type: 'money', value: inv.promise && inv.promise.amount ? A.moneyIn(inv.promise.amount) : '', show: function (x) { return !x.all; } },
+      { name: 'note', label: 'What they said (optional)', value: (inv.promise && inv.promise.note) || '', placeholder: 'e.g. Will send the rest after the 20th' },
+      hist.length ? { name: 'hist', type: 'html', full: true, html: '<div class="small muted" style="margin-top:6px"><b>Earlier promises</b><br>' + hist.slice().reverse().map(function (h) { return A.esc(A.date(h.date) + ' · ' + (h.amount ? L.fmt(h.amount) : 'everything') + (h.note ? ' · ' + h.note : '') + ' (noted ' + A.date(String(h.at).slice(0, 10)) + ')'); }).join('<br>') + '</div>' } : null
+    ], onSubmit: function (x) {
+      return A.rpc('invoices.promise', { id: inv.id, date: x.date, all: !!x.all, amount: x.all ? '' : x.amount, note: x.note }).then(function (r) { A.toast('Promise saved: ' + A.date(x.date) + '.'); if (done) done(r); });
+    } });
+  };
+  A.deleteInvoice = function (inv, done) {
+    var body = el(String(html`<div class="stack-sm"><p>Delete <b>${inv.number}</b> (${inv.client_name}, ${money(inv.total)})? It disappears from lists and reports. You can bring it back in Settings → Data &amp; backups.</p>
+      ${inv.paid > 0 ? html`<label class="check"><input type="checkbox" data-delpays> <span>Also delete the payments made against it (${money(inv.paid)}). If not ticked, they stay as the client's payments.</span></label>` : ''}</div>`));
+    A.modal({ title: 'Delete invoice', body: body, buttons: [{ label: 'Cancel' }, { label: 'Delete', cls: 'danger', onClick: function (close, b) {
+      b.disabled = true;
+      var dp = $('[data-delpays]', body);
+      A.rpc('invoices.delete', { id: inv.id, deletePayments: !!(dp && dp.checked) }).then(function () { close(true); A.toast('Invoice deleted.'); if (done) done(); }).catch(function (e) { b.disabled = false; A.fail(e); });
+    } }] });
+  };
+  A.remindInvoice = function (inv) {
+    A.rpc('invoices.email', { id: inv.id, kind: 'reminder' }).then(function () { A.toast('Reminder e-mailed.'); }).catch(A.fail);
+  };
+
+  function promiseChip(x) {
+    if (!x.promise) return '';
+    return html`<div class="promise-chip${x.promise.missed ? ' missed' : ''}">${x.promise.missed ? 'Promise missed · ' : x.promise.today ? 'Promised today · ' : 'Promised · '}${A.date(x.promise.date)}${x.promise.amount ? ' · ' + money(x.promise.amount) : ''}</div>`;
+  }
+  A.promiseChip = promiseChip;
+
+  // ======================================================= invoices list ==
+  var TABS = [
+    ['all', 'All', function () { return true; }],
+    ['collect', 'To collect', function (x) { return x.balance > 0 && x.state !== 'draft' && x.state !== 'cancelled'; }],
+    ['overdue', 'Overdue', function (x) { return x.state === 'overdue'; }],
+    ['partial', 'Part paid', function (x) { return x.balance > 0 && x.paid > 0; }],
+    ['promised', 'Promised', function (x) { return !!x.promise; }],
+    ['paid', 'Paid', function (x) { return x.state === 'paid'; }],
+    ['draft', 'Drafts', function (x) { return x.state === 'draft'; }],
+    ['cancelled', 'Cancelled', function (x) { return x.state === 'cancelled'; }]
+  ];
+  var ivTab = 'all';
+  (function () {
+    var def = S.views.invoices;
+    if (!def) return;
+    var orig = def.render;
+    def.render = function (v, ctx) {
+      if (ctx.arg === 'quotes') return orig(v, ctx);
+      if (ctx.query && ctx.query.tab) ivTab = ctx.query.tab;
+      if (ctx.query && ctx.query.state && !ctx.query.tab) ivTab = ctx.query.state === 'draft' ? 'draft' : ivTab;
+      return A.rpc('invoices.list', { kind: 'invoice' }).then(function (r) {
+        if (!ctx.alive()) return;
+        var t = r.totals, ed = A.can('editor');
+        var q = '', client = '', state = '';
+        var promised = r.rows.filter(function (x) { return x.promise; });
+        v.innerHTML = String(html`${A.pageHead(raw('<span class="hl">Invoices</span>'), 'Bills you send to clients. Mark them paid, note promises, chase what is late.',
+            ed ? html`<button class="btn primary" type="button" id="ivNew">${A.icon('plus')} Invoice</button>` : '')}
+          <div class="pill-tabs" style="margin-bottom:16px"><button type="button" data-go="/invoices" class="on">Invoices</button><button type="button" data-go="/invoices/quotes">Quotations</button></div>
+          <div class="kpis" style="margin-bottom:16px">${A.kpi('Still to be paid', A.moneyShort(t.outstanding), 'All sent invoices')}${A.kpi('Overdue', A.moneyShort(t.overdue), t.overdueCount + ' invoice(s) past the due date', t.overdueCount ? 'bad' : '')}${A.kpi('Promised', String(promised.length), promised.filter(function (x) { return x.promise.missed; }).length + ' missed', promised.some(function (x) { return x.promise.missed; }) ? 'bad' : '')}${A.kpi('Paid this month', A.moneyShort(t.paidThisMonth), 'Against invoices')}${A.kpi('Drafts', String(t.draft), 'Not sent yet')}</div>
+          <div class="ivtabs">${TABS.map(function (tb) { var n = r.rows.filter(tb[2]).length; return html`<button type="button" data-tab="${tb[0]}" class="${ivTab === tb[0] ? 'on' : ''}">${tb[1]}<span class="n">${n}</span></button>`; })}</div>
+          <div class="filters"><input type="search" id="ivQ" placeholder="Search number, client, title…" aria-label="Search">
+            <select id="ivState" aria-label="Status"><option value="">All statuses</option>${['draft', 'sent', 'partial', 'overdue', 'paid', 'cancelled'].map(function (k) { return html`<option value="${k}">${k.charAt(0).toUpperCase() + k.slice(1)}</option>`; })}</select>
+            <select id="ivClient" aria-label="Client"><option value="">All clients</option>${A.clientOptions(true).map(function (o) { return html`<option value="${o.value}">${o.label}</option>`; })}</select></div>
+          <div class="card" style="padding:8px 10px" id="ivBody"></div>`);
+        var byId = {}; r.rows.forEach(function (x) { byId[x.id] = x; });
+        function draw() {
+          var tf = (TABS.filter(function (tb) { return tb[0] === ivTab; })[0] || TABS[0])[2];
+          var rows = r.rows.filter(function (x) { return tf(x) && (!state || x.state === state) && (!client || x.client_id === client) && (!q || (x.number + ' ' + x.client_name + ' ' + (x.title || '')).toLowerCase().indexOf(q) >= 0); });
+          if (ivTab === 'promised') rows.sort(function (a, b) { return a.promise.date < b.promise.date ? -1 : 1; });
+          var b = $('#ivBody', v); b.innerHTML = '';
+          b.appendChild(A.table({
+            rows: rows, empty: ivTab === 'all' ? 'No invoices yet. Press “+ Invoice” to make the first one.' : 'Nothing here.',
+            onRow: function (x) { A.go('/invoice/' + x.id); },
+            cols: [
+              { label: 'Number', render: function (x) { return html`<b class="mono" style="font-size:13px">${x.number}</b>`; } },
+              { label: 'Client', lead: true, render: function (x) { return html`<b>${x.client_name}</b>${x.title ? html`<div class="tiny muted">${x.title}</div>` : ''}`; } },
+              { label: 'Date', render: function (x) { return A.date(x.issue_date); } },
+              { label: 'Due', render: function (x) { return html`<span class="${x.state === 'overdue' ? 'neg' : ''}">${A.date(x.due_date)}${x.days_overdue ? ' · ' + x.days_overdue + 'd late' : ''}</span>`; } },
+              { label: 'Total', money: true, key: 'total' },
+              { label: 'Due now', num: true, render: function (x) { return x.balance ? html`<span class="money">${money(x.balance)}</span>` : html`<span class="faint">—</span>`; } },
+              { label: 'Status', render: function (x) { return html`${A.invoiceBadge(x.state)}${x.marked ? html` <span class="badge">by hand</span>` : ''}${promiseChip(x)}`; } },
+              ed ? { label: '', render: function (x) {
+                var open = x.balance > 0 && x.state !== 'draft' && x.state !== 'cancelled';
+                return html`<div class="ivact">${open ? html`<button class="btn sm primary" type="button" data-iv="paid" data-id="${x.id}" title="Record a payment or mark it paid">✓ Paid?</button><button class="btn sm" type="button" data-iv="promise" data-id="${x.id}" title="The client promised a date">Promise</button><button class="btn sm ghost" type="button" data-iv="remind" data-id="${x.id}" title="E-mail a reminder">Remind</button>` : ''}<button class="btn sm ghost" type="button" data-iv="del" data-id="${x.id}" title="Delete" aria-label="Delete">✕</button></div>`;
+              } } : null
+            ].filter(Boolean)
+          }));
+        }
+        v.addEventListener('click', function (e) {
+          var tb = e.target.closest('[data-tab]'); if (tb) { ivTab = tb.getAttribute('data-tab'); $$('[data-tab]', v).forEach(function (x) { x.classList.toggle('on', x === tb); }); draw(); return; }
+          var b = e.target.closest('[data-iv]'); if (!b) return;
+          e.stopPropagation();
+          var x = byId[b.getAttribute('data-id')], k = b.getAttribute('data-iv');
+          var again = function () { A.render({ quiet: true }); };
+          if (k === 'paid') A.markPaid(x, again);
+          if (k === 'promise') A.promiseForm(x, again);
+          if (k === 'remind') A.remindInvoice(x);
+          if (k === 'del') A.deleteInvoice(x, again);
+        }, true);
+        $('#ivQ', v).oninput = function () { q = this.value.trim().toLowerCase(); draw(); };
+        $('#ivState', v).onchange = function () { state = this.value; draw(); };
+        $('#ivClient', v).onchange = function () { client = this.value; draw(); };
+        if ($('#ivNew', v)) $('#ivNew', v).onclick = function () { A.forms.invoice({ kind: 'invoice' }); };
+        draw();
+      });
+    };
+  })();
+
+  // ===================================================== the invoice page ==
+  (function () {
+    var def = S.views.invoice;
+    if (!def) return;
+    var orig = def.render;
+    def.render = function (v, ctx) {
+      return Promise.resolve(orig(v, ctx)).then(function () {
+        if (!A.can('editor')) return;
+        return A.rpc('invoices.get', { id: ctx.arg }).then(function (inv) {
+          if (!ctx.alive() || inv.kind !== 'invoice') return;
+          var open = inv.balance > 0 && inv.state !== 'draft' && inv.state !== 'cancelled';
+          var card = el(String(html`<div class="card collect-card" style="margin-bottom:16px"><div class="row between" style="flex-wrap:wrap;gap:10px"><div>
+              <div class="small muted">${inv.state === 'paid' ? (inv.marked ? 'Marked paid by hand' + (inv.marked_paid_note ? ' · ' + inv.marked_paid_note : '') : 'Paid in full') : inv.state === 'draft' ? 'Draft — not sent yet' : inv.state === 'cancelled' ? 'Cancelled' : 'Still due'}</div>
+              <div class="big">${open ? money(inv.balance) : money(inv.total)}</div>${promiseChip(inv)}</div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              ${open ? html`<button class="btn primary" type="button" data-c="paid">✓ Paid?</button><button class="btn gold" type="button" data-c="quick">⚡ Paid in full today</button><button class="btn" type="button" data-c="promise">${inv.promise ? 'Change promise' : 'Client promised…'}</button>${inv.promise ? html`<button class="btn ghost" type="button" data-c="unpromise">Clear promise</button>` : ''}<button class="btn" type="button" data-c="remind">Remind by e-mail</button>` : ''}
+              ${inv.marked ? html`<button class="btn" type="button" data-c="unmark">Mark unpaid again</button>` : ''}
+              <button class="btn ghost" type="button" data-c="del">Delete invoice</button></div></div></div>`));
+          var head = v.querySelector('.page-head');
+          if (head && head.nextSibling) head.parentNode.insertBefore(card, head.nextSibling); else v.insertBefore(card, v.firstChild);
+          var again = function () { A.render({ quiet: true }); };
+          card.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-c]'); if (!b) return;
+            var k = b.getAttribute('data-c');
+            if (k === 'paid') A.markPaid(inv, again);
+            if (k === 'quick') { b.disabled = true; A.quickPaid(inv, again); }
+            if (k === 'promise') A.promiseForm(inv, again);
+            if (k === 'unpromise') A.rpc('invoices.promise', { id: inv.id, clear: true }).then(again).catch(A.fail);
+            if (k === 'remind') A.remindInvoice(inv);
+            if (k === 'unmark') A.rpc('invoices.unmarkPaid', { id: inv.id }).then(again).catch(A.fail);
+            if (k === 'del') A.deleteInvoice(inv, function () { A.go('/invoices'); });
+          });
+        });
+      });
+    };
+  })();
+})();
+</script>
+
+  <style>
+  .pk-grid { display: grid; grid-template-columns: 34px 1.1fr 1fr 92px 112px; gap: 6px 10px; align-items: center; }
+  .pk-grid .h { font-size: 11px; font-weight: 700; letter-spacing: .05em; color: var(--slate); text-transform: uppercase; }
+  .pk-grid input[type=text] { min-height: 36px; }
+  .pk-row.on { background: var(--surface-2); border-radius: 8px; }
+  .sec-ed { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: var(--surface); }
+  .sec-ed textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; min-height: 120px; }
+  .sec-ed .row { gap: 6px; }
+  .prop-card { border-left: 4px solid var(--gold, #C9A13B); }
+</style>
+<script>
+(function () {
+  var A = App, S = A.S, html = A.html, raw = A.raw, $ = A.$, $$ = A.$$, el = A.el, L = Ledger;
+  var guide = A.guide || function () { return ''; };
+  var tplCache = null;
+  function getTemplate() { return tplCache ? Promise.resolve(tplCache) : A.rpc('proposals.template', {}).then(function (r) { tplCache = r; return r; }); }
+
+  /** The section editor (used for the template and for one client's proposal). */
+  function sectionsEditor(box, sections) {
+    function draw() {
+      box.innerHTML = '';
+      sections.forEach(function (s, i) {
+        var d = el(String(html`<div class="sec-ed"><div class="row"><input data-h value="${s.heading}" placeholder="Section heading" style="flex:1;font-weight:700">
+          <button class="btn sm ghost" type="button" data-up ${raw(i ? '' : 'disabled')} title="Move up">↑</button><button class="btn sm ghost" type="button" data-down ${raw(i < sections.length - 1 ? '' : 'disabled')} title="Move down">↓</button><button class="btn sm ghost" type="button" data-del title="Remove section">✕</button></div>
+          <textarea data-b rows="6" style="margin-top:6px">${s.body}</textarea></div>`));
+        $('[data-h]', d).oninput = function () { s.heading = this.value; };
+        $('[data-b]', d).oninput = function () { s.body = this.value; };
+        $('[data-up]', d).onclick = function () { sections.splice(i - 1, 0, sections.splice(i, 1)[0]); draw(); };
+        $('[data-down]', d).onclick = function () { sections.splice(i + 1, 0, sections.splice(i, 1)[0]); draw(); };
+        $('[data-del]', d).onclick = function () { if (confirm('Remove the section “' + s.heading + '”?')) { sections.splice(i, 1); draw(); } };
+        box.appendChild(d);
+      });
+      var add = el('<button class="btn" type="button">+ Add a section</button>');
+      add.onclick = function () { sections.push({ heading: 'New section', body: '' }); draw(); };
+      box.appendChild(add);
+    }
+    draw();
+  }
+  var MARKUP_HELP = 'How to write: empty line = new paragraph · “- ” = bullet · “### Title” = sub-heading · “8.1 Title — text” = numbered clause · “| a | b |” = table row · {{packages}} = package table · {{acceptance}} = chosen package box · {{contents}} = list of sections · {client} {website} {location} {date} {company} {company_address} {company_email} {company_phone} {package} {price} are filled in.';
+
+  // ============================================================ the form ==
+  A.proposalForm = function (vals) {
+    vals = vals || {};
+    getTemplate().then(function (T) {
+      var t = T.template;
+      var body = {}; try { body = JSON.parse(vals.body_json || '{}') || {}; } catch (e) { body = {}; }
+      var tpkgs = (body.template && body.template.packages) || t.packages;
+      var bt = {}; try { bt = JSON.parse(vals.bill_to_json || '{}') || {}; } catch (e) { bt = {}; }
+      var custom = !vals.client_id && !!bt.name;
+      var shown = body.shown || tpkgs.map(function (p) { return p.key; });
+      var sections = body.sections ? JSON.parse(JSON.stringify(body.sections)) : null;
+      var s = S.boot.settings || {};
+      var form = el(String(html`<form class="stack" novalidate>
+        <div class="form-err hidden" role="alert"></div>
+        <div class="pill-tabs"><button type="button" data-who="client" class="${custom ? '' : 'on'}">A client</button><button type="button" data-who="custom" class="${custom ? 'on' : ''}">Someone new (not a client yet)</button></div>
+        <div class="form-grid" data-part="client"${raw(custom ? ' hidden' : '')}><label class="field full"><span>Client</span><select name="client_id"><option value="">Choose a client…</option>${A.clientOptions(true).map(function (o) { return html`<option value="${o.value}"${raw(o.value === vals.client_id ? ' selected' : '')}>${o.label}</option>`; })}</select></label></div>
+        <div class="form-grid" data-part="custom"${raw(custom ? '' : ' hidden')}>
+          <label class="field"><span>Business name *</span><input name="bt_name" value="${bt.name || ''}"></label>
+          <label class="field"><span>Contact person</span><input name="bt_contact" value="${bt.contact || ''}"></label>
+          <label class="field"><span>E-mail</span><input name="bt_email" type="email" value="${bt.email || ''}"></label>
+          <label class="field"><span>Phone / WhatsApp</span><input name="bt_phone" value="${bt.phone || ''}"></label>
+          <label class="field full"><span>Address</span><input name="bt_address" value="${bt.address || ''}"></label>
+        </div>
+        <div class="form-grid">
+          <label class="field full"><span>Website or Google Business Profile link (fills in the details)</span><span class="row nowrap" style="gap:6px"><input name="website" value="${body.website || bt.website || ''}" placeholder="https://… or a Google Maps link"><button class="btn" type="button" data-fill>Fill from link</button></span></label>
+          <label class="field"><span>Location (city, country)</span><input name="location" value="${body.location || ''}" placeholder="Dhaka, Bangladesh"></label>
+          <label class="field"><span>Date</span><input name="issue_date" type="date" value="${vals.issue_date || A.today()}"></label>
+          <label class="field"><span>Title on your list (optional)</span><input name="title" value="${vals.title || ''}" placeholder="e.g. SEO proposal — Green Leaf"></label>
+          <label class="field"><span>Currency</span><select name="currency">${['BDT'].concat(s.currencies || []).filter(function (x, i, a) { return a.indexOf(x) === i; }).map(function (c) { return html`<option${raw(c === (vals.currency || 'BDT') ? ' selected' : '')}>${c}</option>`; })}</select></label>
+        </div>
+        <div class="card flat" style="padding:12px 14px"><b>Packages</b> <span class="tiny muted">Tick the packages to show, type this client's prices, and choose the package (it is highlighted for the client). Or let the client choose.</span>
+          <div class="pk-grid" style="margin-top:8px"><span class="h">Show</span><span class="h">Package</span><span class="h">Price for this client</span><span class="h">Chosen</span><span class="h">Recommended</span>
+          ${tpkgs.map(function (p) { var pr = body.prices && body.prices[p.key] !== undefined ? A.moneyIn(body.prices[p.key]) : ''; return html`
+            <input type="checkbox" data-show="${p.key}"${raw(shown.indexOf(p.key) >= 0 ? ' checked' : '')} aria-label="Show ${p.name}"><b>${p.name}</b>
+            <input type="text" class="money-in" data-price="${p.key}" value="${pr}" placeholder="${p.price ? p.price + ' (standard)' : p.key === 'custom' ? 'Type the price' : 'Standard'}" inputmode="decimal">
+            <label class="check"><input type="radio" name="selected" value="${p.key}"${raw(body.selected === p.key ? ' checked' : '')}> <span></span></label>
+            <label class="check"><input type="radio" name="recommended" value="${p.key}"${raw(body.recommended === p.key && body.recommended !== body.selected ? ' checked' : '')}> <span></span></label>`; })}
+          <span></span><i class="small">The client chooses</i><span class="tiny muted">nothing ticked yet — they pick on the link</span><label class="check"><input type="radio" name="selected" value=""${raw(!body.selected ? ' checked' : '')}> <span></span></label><span></span></div>
+          <label class="field full" style="margin-top:8px"><span>What the CUSTOM package includes for this client</span><textarea name="custom" rows="2" placeholder="${(tpkgs.filter(function (p) { return p.key === 'custom'; })[0] || {}).note || ''}">${body.custom || ''}</textarea></label></div>
+        <label class="field full"><span>A personal note at the top (optional)</span><textarea name="intro" rows="2" placeholder="e.g. As discussed on our call on Monday, here is our proposal for Green Leaf Dental.">${body.intro || ''}</textarea></label>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" type="button" data-texts>✎ Change the texts just for this client</button><span class="tiny muted" data-textsinfo>${sections ? 'Texts changed for this client.' : 'Using your standard texts (Settings → Proposal template).'}</span></div>
+      </form>`));
+      var who = custom ? 'custom' : 'client';
+      form.addEventListener('click', function (e) {
+        var w = e.target.closest('[data-who]');
+        if (w) { who = w.getAttribute('data-who'); $$('[data-who]', form).forEach(function (b) { b.classList.toggle('on', b === w); }); $('[data-part=client]', form).hidden = who !== 'client'; $('[data-part=custom]', form).hidden = who !== 'custom'; }
+      });
+      $('[data-fill]', form).onclick = function () {
+        var url = form.website.value.trim();
+        if (!url) { A.toast('Paste a website or Google profile link first.'); return; }
+        var b = this; b.disabled = true; b.textContent = 'Reading…';
+        A.rpc('lookup.link', { url: url }).then(function (r) {
+          var set = function (n, v) { if (v && form[n] && !form[n].value) form[n].value = v; };
+          if (who === 'client' && !form.client_id.value) { who = 'custom'; $('[data-who=custom]', form).click(); }
+          set('bt_name', r.name); set('bt_email', r.email); set('bt_phone', r.phone); set('bt_address', r.address); set('location', r.location || r.city);
+          if (r.website && /maps|goo\.gl|g\.page/.test(url)) form.website.value = r.website;
+          A.toast(r.found ? 'Filled in: ' + r.found.join(', ') + '.' : 'Nothing found on that page. Please type the details.');
+        }).catch(A.fail).then(function () { b.disabled = false; b.textContent = 'Fill from link'; });
+      };
+      $('[data-texts]', form).onclick = function () {
+        var list = sections || JSON.parse(JSON.stringify((body.template && body.template.sections) || t.sections));
+        var box = el('<div></div>');
+        var wrap = el('<div class="stack-sm"><div class="tiny muted"></div></div>'); $('.tiny', wrap).textContent = MARKUP_HELP; wrap.appendChild(box);
+        sectionsEditor(box, list);
+        A.modal({ title: 'Texts for this client', body: wrap, wide: true, buttons: [
+          { label: 'Use my standard texts', onClick: function (c) { sections = null; $('[data-textsinfo]', form).textContent = 'Using your standard texts.'; c(); } },
+          { label: 'Keep these texts', cls: 'primary', onClick: function (c) { sections = list; $('[data-textsinfo]', form).textContent = 'Texts changed for this client.'; c(); } }] });
+      };
+      var err = $('.form-err', form);
+      A.modal({ title: (vals.id ? 'Edit ' + vals.number : 'New proposal & agreement'), body: form, wide: true, sticky: true, buttons: [
+        { label: 'Cancel' },
+        { label: 'Save as draft', onClick: function (c, b) { save('draft', c, b); } },
+        { label: 'Save — ready to send', cls: 'primary', onClick: function (c, b) { save('sent', c, b); } }] });
+      function save(status, close, b) {
+        err.classList.add('hidden');
+        var prices = {}; $$('[data-price]', form).forEach(function (i) { if (i.value.trim()) prices[i.getAttribute('data-price')] = i.value.trim(); });
+        var sel = (form.querySelector('[name=selected]:checked') || {}).value || '';
+        var rec = (form.querySelector('[name=recommended]:checked') || {}).value || sel;
+        var data = { kind: 'proposal', id: vals.id, issue_date: form.issue_date.value, title: form.title.value, currency: form.currency.value, status: status,
+          proposal: { shown: $$('[data-show]', form).filter(function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-show'); }), selected: sel, recommended: rec, prices: prices,
+            custom: form.custom.value, website: form.website.value.trim(), location: form.location.value.trim(), intro: form.intro.value, sections: sections } };
+        if (who === 'client') { if (!form.client_id.value) { err.textContent = 'Choose a client, or press “Someone new”.'; err.classList.remove('hidden'); return; } data.client_id = form.client_id.value; }
+        else {
+          if (!form.bt_name.value.trim()) { err.textContent = 'Write the business name.'; err.classList.remove('hidden'); return; }
+          data.bill_to = { name: form.bt_name.value, contact: form.bt_contact.value, email: form.bt_email.value, phone: form.bt_phone.value, address: form.bt_address.value, website: form.website.value.trim() };
+        }
+        if (!data.proposal.sections) data.proposal.sections = vals.id ? null : undefined;
+        b.disabled = true;
+        A.rpc('invoices.save', data).then(function (r) { close(true); A.toast('Saved ' + r.number + '.'); A.go('/invoice/' + r.id); }).catch(function (e) { b.disabled = false; err.textContent = e.message; err.classList.remove('hidden'); });
+      }
+    }).catch(A.fail);
+  };
+
+  // =================================================== the proposal page ==
+  (function () {
+    var def = S.views.invoice;
+    if (!def) return;
+    var orig = def.render;
+    def.render = function (v, ctx) {
+      return Promise.resolve(orig(v, ctx)).then(function () {
+        return A.rpc('invoices.get', { id: ctx.arg }).then(function (inv) {
+          if (!ctx.alive() || inv.kind !== 'proposal') return;
+          var body = {}; try { body = JSON.parse(inv.body_json || '{}') || {}; } catch (e) { body = {}; }
+          var pk = ((body.template && body.template.packages) || []).filter(function (p) { return p.key === body.selected; })[0];
+          var ed = A.can('editor') && inv.status !== 'cancelled' && inv.status !== 'converted';
+          var card = el(String(html`<div class="card prop-card" style="margin-bottom:16px"><div class="row between" style="flex-wrap:wrap;gap:10px"><div>
+              <div class="small muted">Proposal & service agreement</div><div style="font-size:20px;font-weight:700">${pk ? pk.name + ' package' : 'The client chooses the package'}</div>
+              <div class="small">${pk ? money(inv.total) + ' a month' : ''}${inv.accepted_name ? html` · <b>accepted and signed by ${inv.accepted_name}</b>` : ''}</div></div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">${ed ? html`<button class="btn" type="button" data-p="edit">✎ Edit proposal</button>${inv.status === 'draft' ? html`<button class="btn" type="button" data-p="sent">Mark ready to send</button>` : ''}` : ''}
+              ${A.can('editor') && (inv.status === 'accepted' || pk) ? html`<button class="btn primary" type="button" data-p="monthly">Start monthly invoice</button><button class="btn" type="button" data-p="invoice">Make one invoice</button>` : ''}</div></div>
+            ${guide('Download the PDF and send it, or send the client link: the client reads it, chooses a package (or confirms the one you ticked), types their name and signs. You get a notification. Then start the monthly invoice in one click.', '')}</div>`));
+          var head = v.querySelector('.page-head');
+          if (head && head.nextSibling) head.parentNode.insertBefore(card, head.nextSibling); else v.insertBefore(card, v.firstChild);
+          card.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-p]'); if (!b) return;
+            var k = b.getAttribute('data-p');
+            if (k === 'edit') A.proposalForm(inv);
+            if (k === 'sent') A.rpc('invoices.setStatus', { id: inv.id, status: 'sent' }).then(function () { A.render({ quiet: true }); }).catch(A.fail);
+            if (k === 'monthly') { b.disabled = true; A.rpc('proposals.startMonthly', { id: inv.id }).then(function (r) { A.toast('Monthly invoice started' + (r.invoice ? ': ' + r.invoice.number : '') + '.'); if (r.invoice) A.go('/invoice/' + r.invoice.id); else A.go('/recurring-invoices'); }).catch(function (e2) { b.disabled = false; A.fail(e2); }); }
+            if (k === 'invoice') { b.disabled = true; A.rpc('invoices.convert', { id: inv.id }).then(function (r) { A.toast('Invoice ' + r.number + ' made.'); A.go('/invoice/' + r.id); }).catch(function (e2) { b.disabled = false; A.fail(e2); }); }
+          });
+        });
+      });
+    };
+  })();
+  function money(p) { return A.money(p); }
+
+  // ==================================================== fill from a link ==
+  /** A "Fill from link" box on top of a form: website or Google profile → the empty fields are filled in. */
+  function fillBox(form, map) {
+    if (!form || form.querySelector('.fill-link')) return;
+    var box = el('<div class="fill-link card flat" style="padding:10px 12px;margin-bottom:6px"><div class="small muted" style="margin-bottom:6px">Have their website or Google Business Profile link? Paste it — the details are filled in for you.</div><div class="row nowrap" style="gap:6px"><input placeholder="https://their-website.com or a Google Maps link" aria-label="Website or Google profile link"><button class="btn" type="button">Fill from link</button></div></div>');
+    var inp = $('input', box), b = $('button', box);
+    b.onclick = function () {
+      if (!inp.value.trim()) { inp.focus(); return; }
+      b.disabled = true; b.textContent = 'Reading…';
+      A.rpc('lookup.link', { url: inp.value.trim() }).then(function (r) {
+        var filled = [];
+        Object.keys(map).forEach(function (field) {
+          var f = form.querySelector('[name="' + field + '"]'); if (!f) return;
+          var val = typeof map[field] === 'function' ? map[field](r) : r[map[field]];
+          if (val && !String(f.value || '').trim()) { f.value = val; filled.push(field); f.dispatchEvent(new Event('input', { bubbles: true })); }
+        });
+        A.toast(filled.length ? 'Filled in: ' + filled.join(', ').replace(/_/g, ' ') + '.' : r.found ? 'Found ' + r.found.join(', ') + ' — the fields already had values.' : 'Nothing found on that page. Please type the details.');
+      }).catch(A.fail).then(function () { b.disabled = false; b.textContent = 'Fill from link'; });
+    };
+    form.insertBefore(box, form.firstChild);
+  }
+  A.fillBox = fillBox;
+  var extras = function (r) { return [r.address ? 'Address: ' + r.address : '', r.website ? 'Website: ' + r.website : '', r.maps ? 'Google profile: ' + r.maps : ''].concat(Object.keys(r.socials || {}).map(function (k) { return k + ': ' + r.socials[k]; })).filter(Boolean).join('\n'); };
+  function lastForm() { var f = document.querySelectorAll('.modal form'); return f[f.length - 1]; }
+  ['client', 'lead'].forEach(function (k) {
+    var orig = A.forms[k]; if (!orig) return;
+    A.forms[k] = function () {
+      var out = orig.apply(this, arguments);
+      setTimeout(function () {
+        fillBox(lastForm(), k === 'client'
+          ? { name: 'name', phone: 'phone', whatsapp: 'whatsapp', email: 'email', website: function (r) { return r.website || r.maps; }, country: 'country', address: 'address' }
+          : { company: 'name', name: 'name', phone: 'phone', email: 'email', country: 'country', notes: extras });
+      }, 30);
+      return out;
+    };
+  });
+  // the custom "bill to" of an invoice, quotation or agreement
+  (function () {
+    var orig = A.forms.invoice; if (!orig) return;
+    A.forms.invoice = function () {
+      var out = orig.apply(this, arguments);
+      setTimeout(function () {
+        var f = lastForm(); var part = f && f.querySelector('[data-part=custom]'); if (!part || part.querySelector('.fill-link')) return;
+        var holder = el('<div class="full"></div>'); part.insertBefore(holder, part.firstChild);
+        fillBox(holder, {});
+        var b = $('button', holder), inp = $('input', holder);
+        b.onclick = function () {
+          if (!inp.value.trim()) { inp.focus(); return; }
+          b.disabled = true;
+          A.rpc('lookup.link', { url: inp.value.trim() }).then(function (r) {
+            var set = function (n, v) { var x = f.querySelector('[name=' + n + ']'); if (x && v && !x.value.trim()) x.value = v; };
+            set('bt_name', r.name); set('bt_phone', r.phone); set('bt_email', r.email); set('bt_website', r.website || r.maps); set('bt_address', r.address);
+            A.toast(r.found ? 'Filled in from the link.' : 'Nothing found on that page.');
+          }).catch(A.fail).then(function () { b.disabled = false; });
+        };
+      }, 30);
+      return out;
+    };
+  })();
+
+  // a menu entry of its own: the Quotations & agreements page on its Proposals tab
+  A.view('proposals', {
+    title: 'Proposals', icon: 'doc', group: 'CRM', level: 'viewer',
+    render: function (v, ctx) { ctx.query = Object.assign({}, ctx.query || {}, { tab: 'proposal' }); return S.views.quotes.render(v, ctx); }
+  });
+
+  // ======================================== copy to another company ==
+  A.copyToCompany = function (inv) {
+    var mine = (S.boot.companies || []).filter(function (c) { return c.id !== S.company && ['admin', 'manager', 'editor'].indexOf(c.role) >= 0 || (c.id !== S.company && S.boot.isSuper); });
+    if (!mine.length) { A.toast('You have only one company. Add another in Settings → Companies.'); return; }
+    A.form({ title: 'Same document from another company', intro: 'A new ' + (inv.kind === 'quote' ? 'quotation' : inv.kind) + ' is made in the company you choose — with its own number, logo, colours, payment details and texts. This one stays as it is.', fields: [
+      { name: 'company_id', label: 'Company', type: 'select', options: mine.map(function (c) { return [c.id, c.name]; }), required: true },
+      { name: 'open', label: 'Open it there afterwards', type: 'checkbox', value: '1' }
+    ], onSubmit: function (x) {
+      return A.rpc('invoices.copyTo', { id: inv.id, company_id: x.company_id }).then(function (r) {
+        A.toast('Made ' + r.number + ' in ' + r.company + (r.client_matched ? ' (same client found there).' : ' (details put on the document).'));
+        if (x.open) A.switchCompany(r.company_id, '/invoice/' + r.id);
+      });
+    } });
+  };
+  (function () {
+    var def = S.views.invoice;
+    if (!def) return;
+    var orig = def.render;
+    def.render = function (v, ctx) {
+      return Promise.resolve(orig(v, ctx)).then(function () {
+        if (!A.can('editor') || (S.boot.companies || []).length < 2) return;
+        var row = v.querySelector('[data-x=dupnext]');
+        var holder = row ? row.parentNode : null;
+        if (!holder || holder.querySelector('[data-copyco]')) return;
+        var b = el('<button class="btn" type="button" data-copyco>⇄ Same document from another company</button>');
+        b.onclick = function () { A.rpc('invoices.get', { id: ctx.arg }).then(A.copyToCompany).catch(A.fail); };
+        holder.appendChild(b);
+      });
+    };
+  })();
+
+  // ================================================== the template editor ==
+  A.view('proposal-template', {
+    title: 'Proposal template', icon: 'doc', group: 'System', level: 'manager',
+    render: function (v) {
+      tplCache = null;
+      return getTemplate().then(function (T) {
+        var t = JSON.parse(JSON.stringify(T.template));
+        v.innerHTML = String(html`<div class="stack">${A.pageHead(raw('Proposal <span class="hl">template</span>'), 'Every word of your proposal & agreement — change anything, it is used for new proposals',
+            html`<button class="btn" type="button" data-a="new">${A.icon('plus')} New proposal</button><button class="btn ghost" type="button" data-a="reset">Put back the original</button><button class="btn primary" type="button" data-a="save">Save</button>`)}
+          ${guide('This is your standard proposal. A proposal you make keeps a copy of these texts, so changing them later does not change proposals already sent. You can also change the texts for one client from the proposal itself.', MARKUP_HELP)}
+          <div class="card"><h3>Cover</h3><div class="form-grid">
+            <label class="field"><span>Title</span><input data-t="title" value="${t.title}"></label><label class="field"><span>Second line</span><input data-t="subtitle" value="${t.subtitle}"></label>
+            <label class="field full"><span>Services line</span><input data-t="tagline" value="${t.tagline}"></label>
+            <label class="field"><span>Valid for (days)</span><input data-t="valid_days" type="number" min="1" max="365" value="${t.valid_days}"></label><label class="field"><span>Price period</span><input data-t="period" value="${t.period}" placeholder="/ month"></label>
+            <label class="field"><span>Signed for the agency by</span><input data-t="signer" value="${t.signer}"></label><label class="field"><span>Their designation</span><input data-t="signer_title" value="${t.signer_title}"></label>
+            <label class="field full"><span>Under the introduction</span><input data-t="intro_signer" value="${t.intro_signer}"></label></div></div>
+          <div class="card"><h3>Packages</h3><div class="tiny muted" style="margin-bottom:6px">Standard prices (each proposal can have its own). The CUSTOM package has no fixed price — type it in each proposal.</div>
+            <div class="pk-grid" style="grid-template-columns:1fr 1fr 2fr"><span class="h">Name</span><span class="h">Standard price</span><span class="h">Note (shown under the table)</span>
+            ${t.packages.map(function (p, i) { return html`<input data-pn="${i}" value="${p.name}"><input data-pp="${i}" class="money-in" value="${p.price}" placeholder="e.g. 25,000"><input data-pt="${i}" value="${p.note}">`; })}</div></div>
+          <div class="card"><h3>Package comparison table</h3><div class="tiny muted" style="margin-bottom:6px">One row per line: <b>Label | ${t.packages.map(function (p) { return p.name; }).join(' | ')}</b>. “## Name” = a coloured group row. “✓” = a tick, “—” = not included. {price:basic} etc. = the price.</div>
+            <textarea data-t="comparison" rows="16" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px">${t.comparison}</textarea>
+            <label class="field full"><span>Note under the table</span><textarea data-t="comparison_note" rows="2">${t.comparison_note}</textarea></label></div>
+          <div class="card"><h3>Sections</h3><div data-secs></div></div></div>`);
+        sectionsEditor($('[data-secs]', v), t.sections);
+        $$('[data-t]', v).forEach(function (i) { i.oninput = function () { t[i.getAttribute('data-t')] = i.value; }; });
+        $$('[data-pn]', v).forEach(function (i) { i.oninput = function () { t.packages[+i.getAttribute('data-pn')].name = i.value; }; });
+        $$('[data-pp]', v).forEach(function (i) { i.oninput = function () { t.packages[+i.getAttribute('data-pp')].price = i.value; }; });
+        $$('[data-pt]', v).forEach(function (i) { i.oninput = function () { t.packages[+i.getAttribute('data-pt')].note = i.value; }; });
+        $('[data-a=save]', v).onclick = function () { var b = this; b.disabled = true; A.rpc('proposals.saveTemplate', { template: t }).then(function () { tplCache = null; A.toast('Template saved. New proposals use it.'); }).catch(A.fail).then(function () { b.disabled = false; }); };
+        $('[data-a=reset]', v).onclick = function () { if (confirm('Put back the original texts? Your changes to the template are replaced.')) A.rpc('proposals.saveTemplate', { reset: true }).then(function () { tplCache = null; A.toast('Original texts back.'); A.render(); }).catch(A.fail); };
+        $('[data-a=new]', v).onclick = function () { A.proposalForm({}); };
+      });
+    }
+  });
 })();
 </script>
 
