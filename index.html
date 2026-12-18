@@ -29,8 +29,9 @@
   </style>
 </head>
 <body>
-  <!-- This page is only a short address for the Everstone Ledger web app (Google Apps Script).
-       The app itself, its code and all data are elsewhere. If the app link ever changes, change APP_URL below. -->
+  <!-- The short address of Everstone CRM. The screens (app.html, book.html, doc.html) are served from here, which is fast;
+       all data stays in the Google Apps Script web app (APP_URL) and the owner's Google Sheets. If the app link ever
+       changes, change APP_URL below and rebuild the fast pages (scripts/build-static.js in the app's repository). -->
   <div id="wait"><div><img src="logo-full-600.png" alt="Everstone Digital"><p>Opening…</p>
     <p id="slow">Taking long? <a id="direct" href="#">Open the app directly</a></p></div></div>
   <iframe id="app" title="Everstone CRM" allow="clipboard-read; clipboard-write" referrerpolicy="no-referrer"></iframe>
@@ -46,7 +47,7 @@
     // The app says "ready" when its first screen is drawn (login page or dashboard). Then it can be sent a page to open
     // (links from the Chrome extension, e.g. #/capture?d=... or #/new/invoice) and the Google sign-in result.
     window.addEventListener('message', function (e) {
-      if (!/\.googleusercontent\.com$|^https:\/\/script\.google\.com$/.test(e.origin) || !e.data) return;
+      if ((e.origin !== location.origin && !/\.googleusercontent\.com$|^https:\/\/script\.google\.com$/.test(e.origin)) || !e.data) return;
       if (e.data.el === 'ready') {
         hide(); appWin = e.source; appOrigin = e.origin; if (e.data.google) googleId = e.data.google;
         sendRoute();
@@ -79,7 +80,11 @@
     // A booking link (?book=…) opens the booking page; ?bm=… opens a client's own booking (cancel / change).
     var q = new URLSearchParams(location.search), ok = function (v) { return v && /^[A-Za-z0-9]{20,64}$/.test(v); };
     var d = q.get('d'), book = q.get('book'), bm = q.get('bm');
-    f.src = APP_URL + (ok(d) ? '?d=' + d : ok(book) ? '?book=' + book : ok(bm) ? '?bm=' + bm : '');
+    // The fast pages open straight away (no loading cover); ?classic=1 opens the Apps Script page as before.
+    if (ok(d)) location.replace('doc.html?d=' + d);
+    else if (ok(book)) location.replace('book.html?book=' + book);
+    else if (ok(bm)) location.replace('book.html?bm=' + bm);
+    else f.src = q.get('classic') ? APP_URL : 'app.html';
   </script>
 </body>
 </html>
