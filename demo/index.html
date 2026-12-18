@@ -530,7 +530,7 @@ function api(reqJson) {
     var ctx = {};
     if (route.level !== 'public') {
       ctx = Auth.context(req.token);
-      if (ctx.mustChange && ['auth.changePassword', 'auth.logout', 'auth.me'].indexOf(method) < 0) {
+      if (ctx.mustChange && !ctx.viewAs && ['auth.changePassword', 'auth.logout', 'auth.me'].indexOf(method) < 0) {
         var e = new Error('Please choose a new password first.'); e.code = 'MUST_CHANGE'; throw e;
       }
       if (route.level === 'super' && !ctx.isSuper) throw forbidden('Only a super admin can do this.');
@@ -625,6 +625,7 @@ var Session = (function () {
     try { Platform.ensureDefault(); } catch (e) { console.log('workspace: ' + e.message); }
     var companies = Auth.companiesFor(ctx.user);
     var out = { me: { user: Auth.publicUser(ctx.user), companies: companies }, company: '', boot: null, prefetch: null };
+    if (ctx.viewAs) out.me.user.must_change = false; // v2.2: View as shows the app, not their "choose a password" step
     if (!companies.length) return out;
     var pick = companies.filter(function (c) { return c.id === wanted; })[0] || companies[0];
     enterCompany(ctx, pick.id);
@@ -3389,16 +3390,17 @@ var DB = (function () {
  * are never editable here (they come from the records).
  */
 (function () {
-  ['Invoices', 'Payments', 'Expenses'].forEach(function (t) { var s = COMPANY_SCHEMA[t]; if (s && s.indexOf('overrides_json') < 0) s.push('overrides_json'); });
+  ['Invoices', 'Payments', 'Expenses', 'Clients'].forEach(function (t) { var s = COMPANY_SCHEMA[t]; if (s && s.indexOf('overrides_json') < 0) s.push('overrides_json'); });
 })();
 
 var DocExport = (function () {
-  var TABLE = { invoice: 'Invoices', quote: 'Invoices', quotation: 'Invoices', agreement: 'Invoices', proposal: 'Invoices', receipt: 'Payments', voucher: 'Expenses', salary: 'Expenses' };
+  var TABLE = { invoice: 'Invoices', quote: 'Invoices', quotation: 'Invoices', agreement: 'Invoices', proposal: 'Invoices', receipt: 'Payments', voucher: 'Expenses', salary: 'Expenses', statement: 'Clients' };
   var MIME = { html: 'text/html', pdf: 'application/pdf', csv: 'text/csv', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
   function str(v, n) { return String(v === null || v === undefined ? '' : v).slice(0, n || 5000); }
   function has(v) { return v !== undefined && v !== null && String(v).trim() !== ''; }
   function arr(v) { return Array.isArray(v) ? v : []; }
+  function footText(m, co, short) { return m.noFooter ? ' ' : has(m.footer) ? m.footer : [co.name, co.email, co.phone].concat(short ? [] : [co.website]).filter(has).join('  |  '); }
 
   /** The HTML renderer lives in dochtml.html (shared with the browser); load it once on the server. */
   function ensureHtml() {
@@ -3409,7 +3411,7 @@ var DocExport = (function () {
   }
   function rowOf(ctx, a) {
     var t = TABLE[a.kind]; if (!t) return null;
-    var id = a.id || a.payment_id || a.expense_id;
+    var id = a.id || a.payment_id || a.expense_id || a.client_id;
     var r = id ? DB.get(ctx.ssId, t, id) : null;
     return r ? { table: t, row: r } : null;
   }
@@ -3421,7 +3423,14 @@ var DocExport = (function () {
   function withEdits(ctx, a, d) {
     if (!d || !d.model || a.noEdits) return d;
     var ov = savedEdits(ctx, a);
-    if (ov) { d.model = ensureHtml().applyOverrides(d.model, ov); d.edited = true; }
+    if (ov) {
+      d.model = ensureHtml().applyOverrides(d.model, ov); d.edited = true;
+      try {
+        var co = d.model.company || {}, style = d.model.theme && d.model.theme.style, c = ctx.company || {};
+        if (style === 'minimal' && co.logoOnDark && /^data:image\\//.test(c.logo_url || '')) { co.logo = c.logo_url; co.logoOnDark = false; }
+        if (style && style !== 'minimal' && !co.logoOnDark && /^data:image\\//.test(c.logo_dark_url || '') && Company.settings(ctx).doc_logo_on_dark !== 'original') { co.logo = c.logo_dark_url; co.logoOnDark = true; }
+      } catch (e) { /* the logo stays as it was */ }
+    }
     return d;
   }
   function needEditor(ctx) { if (!(ROLE_LEVEL[ctx.role] >= ROLE_LEVEL.editor)) throw forbidden('You have view-only access.'); }
@@ -3430,7 +3439,21 @@ var DocExport = (function () {
   function forEdit(ctx, a) {
     var d = Documents.model(ctx, a);
     var base = Documents.model(ctx, Object.assign({}, a, { noEdits: true }));
-    return { model: d.model, base: base.model, edits: savedEdits(ctx, a) || {}, editable: !!rowOf(ctx, a) && ROLE_LEVEL[ctx.role] >= ROLE_LEVEL.editor, fileName: d.fileName };
+    var ed = savedEdits(ctx, a) || {};
+    ed = ensureHtml().prune(base.model, ed) || {}; // changes that no longer fit the record are left out (and dropped at the next save)
+    delete ed['@fp'];
+    return { model: d.model, base: base.model, edits: ed, changes: changeCount(ed), editable: !!rowOf(ctx, a) && ROLE_LEVEL[ctx.role] >= ROLE_LEVEL.editor && !ctx.viewAs, fileName: d.fileName };
+  }
+  /** How many separate changes: every text, removed part, added paragraph or section, move and colour counts once. */
+  function changeCount(ov) {
+    var n = 0;
+    Object.keys(ov || {}).forEach(function (k) {
+      if (k === '-hide') n += arr(ov[k]).length;
+      else if (k === '+sections') n += arr(ov[k]).length;
+      else if (k === '+para') Object.keys(ov[k] || {}).forEach(function (q) { n += arr(ov[k][q]).filter(has).length; });
+      else if (k !== '@fp' && k !== '~sections') n++;
+    });
+    return n;
   }
   function saveEdits(ctx, a) {
     needEditor(ctx);
@@ -3439,18 +3462,42 @@ var DocExport = (function () {
     var ov = a.overrides || {};
     if (typeof ov !== 'object' || Array.isArray(ov)) throw new Error('Nothing to save.');
     var base = Documents.model(ctx, Object.assign({}, a, { noEdits: true })).model;
-    var allowed = {}; ensureHtml().editableKeys(base).forEach(function (k) { allowed[k] = true; });
+    var H = ensureHtml();
+    var allowed = Object.create(null); H.editableKeys(base).forEach(function (k) { allowed[k] = true; });
+    var canHide = Object.create(null); H.hideableKeys(base).forEach(function (k) { canHide[k] = true; });
+    var nSec = arr(base.sections).length;
     var clean = {};
     Object.keys(ov).forEach(function (k) {
+      var v = ov[k];
       if (k === '+sections') {
-        var add = arr(ov[k]).slice(0, 10).map(function (s) { return { heading: str(s && s.heading, 200), text: str(s && s.text, 8000) }; }).filter(function (s) { return s.heading || s.text; });
-        if (add.length) clean[k] = add;
-      } else if (allowed[k]) clean[k] = str(ov[k], 8000);
+        var add = arr(v).slice(0, 15).map(function (x) { return { heading: str(x && x.heading, 200), text: str(x && x.text, 8000) }; });
+        if (add.some(function (x) { return x.heading || x.text; })) clean[k] = add;
+      } else if (k === '+para') {
+        var pp = {};
+        Object.keys(v && typeof v === 'object' ? v : {}).forEach(function (sk) {
+          var mm = /^sections\\.(\\d+)$/.exec(sk);
+          if (!mm || +mm[1] >= nSec) return;
+          var list = arr(v[sk]).slice(0, 20).map(function (t) { return str(t, 4000); });
+          if (list.some(has)) pp[sk] = list;
+        });
+        if (Object.keys(pp).length) clean[k] = pp;
+      } else if (k === '-hide') {
+        var hide = arr(v).filter(function (x, i, a2) { return canHide[x] && a2.indexOf(x) === i; }).slice(0, 300);
+        if (hide.length) clean[k] = hide;
+      } else if (k === '~sections') {
+        var ids = arr(v).filter(function (x) { return /^(s\\d{1,3}|n\\d{1,2})$/.test(String(x)); }).slice(0, 200);
+        if (ids.length) clean[k] = ids;
+      } else if (k === 'theme.style') {
+        if (['classic', 'brand', 'minimal'].indexOf(v) >= 0 && v !== (base.theme || {}).style) clean[k] = v;
+      } else if (k === 'theme.primary' || k === 'theme.accent' || k === 'theme.tint' || k === 'theme.soft') {
+        if (/^#[0-9a-fA-F]{6}$/.test(String(v)) && String(v).toLowerCase() !== String((base.theme || {})[k.slice(6)] || '').toLowerCase()) clean[k] = String(v);
+      } else if (allowed[k]) clean[k] = str(v, 8000);
     });
+    if (Object.keys(clean).length) clean['@fp'] = H.fingerprints(base, clean); // each change remembers what it changed
     var json = Object.keys(clean).length ? JSON.stringify(clean) : '';
     if (json.length > 40000) throw new Error('Too many changes for one document. Keep the texts shorter.');
     DB.update(ctx.ssId, x.table, x.row.id, { overrides_json: json }, ctx.username);
-    Audit.log(ctx, 'update', x.table, x.row.id, null, null, json ? 'Edited the document texts (' + Object.keys(clean).length + ' changes)' : 'Put the document texts back to the original');
+    Audit.log(ctx, 'update', x.table, x.row.id, null, null, json ? 'Edited the document (' + changeCount(clean) + ' changes)' : 'Put the document back to the original');
     return forEdit(ctx, a);
   }
 
@@ -3590,7 +3637,7 @@ var DocExport = (function () {
     }
     if (has(m.note)) style(body.appendParagraph(m.note), { size: 8, color: C.muted, italic: true }).setAlignment(DocumentApp.HorizontalAlignment.CENTER);
     if (m.qr && has(m.qr.text)) style(body.appendParagraph((m.qr.caption || 'View online') + ': ' + m.qr.text), { size: 8, color: C.muted });
-    try { var footer = doc.addFooter(); style(footer.appendParagraph(has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  ')), { size: 7.5, color: C.muted }); } catch (e) { /* footer optional */ }
+    try { var footer = doc.addFooter(); style(footer.appendParagraph(footText(m, co)), { size: 7.5, color: C.muted }); } catch (e) { /* footer optional */ }
     doc.saveAndClose();
     return doc;
   }
@@ -3642,7 +3689,7 @@ var DocExport = (function () {
     arr(m.signatures).filter(Boolean).slice(0, 2).forEach(function (s, i) { put(row, i * 3 + 1, [s.label || '', s.typed && s.typed.text ? s.typed.text : '', '______________________', s.name || '', s.title || '', s.date || ''].filter(function (x, j) { return j !== 1 || x; }).join('\\n'), { span: 3, size: 9, bg: C.soft, wrap: true }); });
     if (arr(m.signatures).length) { sh.setRowHeight(row, 110); row += 2; }
     if (has(m.note)) put(row++, 1, m.note, { span: W, size: 8, color: C.muted, align: 'center', wrap: true });
-    put(row, 1, has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  '), { span: W, size: 7.5, color: '#FFFFFF', bg: C.primary });
+    put(row, 1, footText(m, co), { span: W, size: 7.5, color: '#FFFFFF', bg: C.primary });
     sh.setColumnWidth(1, 210); for (var c = 2; c <= W; c++) sh.setColumnWidth(c, 105);
     return ss;
   }
@@ -3670,7 +3717,7 @@ var DocExport = (function () {
       text(s, title, 28, 10, 520, 34, { size: 18, bold: true, color: '#FFFFFF' });
       text(s, co.name, 470, 14, 222, 26, { size: 10, bold: true, color: C.accent, align: SlidesApp.ParagraphAlignment.END });
       box(s, 0, H - 18, W, 18, C.primary);
-      text(s, has(m.footer) ? m.footer : [co.name, co.email, co.phone].filter(has).join('  |  '), 28, H - 18, 660, 18, { size: 7, color: '#FFFFFF' });
+      text(s, footText(m, co, true), 28, H - 18, 660, 18, { size: 7, color: '#FFFFFF' });
       return s;
     };
     // cover
@@ -3742,6 +3789,7 @@ var DocExport = (function () {
     if (!d || !d.model) throw new Error('Document not found.');
     var m = d.model, base = String(d.fileName || m.title || 'Document').replace(/[\\\\/:*?"<>|]+/g, ' ').slice(0, 110);
     var share = !!a.share;
+    if (share || ['pdf', 'html', 'csv'].indexOf(fmt) < 0) needEditor(ctx); // files in the owner's Drive and public links: editors only (as docs.share)
     Activity.note(ctx, 'export', 'Saved ' + base + ' as ' + fmt);
     if (fmt === 'html') {
       var fonts = ''; try { fonts = HtmlService.createHtmlOutputFromFile('fonts').getContent(); if (arr(m.signatures).some(function (s) { return s && s.typed; })) fonts += HtmlService.createHtmlOutputFromFile('fonts_script').getContent(); } catch (e) { fonts = ''; }
@@ -4697,7 +4745,7 @@ var DocsPdf = (function () {
     var C = k.C;
     var doc = k.doc;
     var co = k.m.company || {};
-    var text = has(k.m.footer) ? k.m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  ');
+    var text = k.m.noFooter ? '' : has(k.m.footer) ? k.m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  '); // noFooter: removed in View & edit
     var showNum = k.m.pageNumbers === true || (k.m.pageNumbers !== false && n > 1);
     var light = C.style === 'minimal';
     var y = H - FOOT;
@@ -8769,9 +8817,9 @@ var PayOnline = (function () {
 
   // ------------------------------------------------------------------ the gateway sends the client back
   function callback(p) {
-    var g = p.pay === 'ssl' ? 'ssl' : 'bkash';
     var it = p.i ? Master.get('PayIntents', String(p.i)) : null;
     if (!it) return page({ ok: false, title: 'Payment not found', text: 'We could not find this payment. If money was taken, please contact us with your transaction ID.' }, p);
+    var g = it.gateway === 'ssl' ? 'ssl' : 'bkash'; // from our own record, not from the address
     var res;
     try { res = settle(it, g, p); } catch (e) { res = { ok: false, title: 'Payment not completed', text: e.message }; }
     return page(res, p, it);
@@ -8793,8 +8841,8 @@ var PayOnline = (function () {
         if (q.transactionStatus !== 'Completed') { mark(it, 'failed', 'bKash: ' + (j.statusMessage || j.transactionStatus || 'not completed')); throw new Error('bKash did not complete the payment: ' + (j.statusMessage || 'please try again') + '.'); }
         j = q;
       }
-      if (Ledger.toPaisa(j.amount) !== Ledger.int(it.amount)) { mark(it, 'review', 'Amount differs: ' + j.amount); throw new Error('The amount paid does not match. We will check it and contact you.'); }
-      return record(it, j.trxID || j.paymentID, 'bKash');
+      if (Ledger.toPaisa(j.amount) !== Ledger.int(it.amount)) { mark(it, 'review', 'Amount differs: ' + j.amount, j.trxID); throw new Error('The amount paid does not match. We will check it and contact you.'); }
+      return safeRecord(it, j.trxID || j.paymentID, 'bKash');
     }
     // SSLCommerz posts val_id; we validate it with SSLCommerz ourselves
     if (r === 'cancel' || r === 'fail') { mark(it, r === 'cancel' ? 'cancelled' : 'failed', 'SSLCommerz: ' + r); throw new Error(r === 'cancel' ? 'You cancelled the payment. Nothing was taken.' : 'The payment did not go through. Nothing was taken.'); }
@@ -8802,17 +8850,28 @@ var PayOnline = (function () {
     var v = fetchJson((c.sandbox ? SSL.sandbox : SSL.live) + '/validator/api/validationserverAPI.php?val_id=' + encodeURIComponent(p.val_id) + '&store_id=' + encodeURIComponent(c.store_id) + '&store_passwd=' + encodeURIComponent(c.store_passwd) + '&format=json', { method: 'get' });
     if (['VALID', 'VALIDATED'].indexOf(String(v.status)) < 0) { mark(it, 'failed', 'SSLCommerz: ' + v.status); throw new Error('The payment could not be confirmed.'); }
     if (v.tran_id !== it.id) throw new Error('This payment does not belong to this invoice.');
-    if (Ledger.toPaisa(v.amount) !== Ledger.int(it.amount) || (v.currency && v.currency !== 'BDT')) { mark(it, 'review', 'Amount differs: ' + v.amount + ' ' + v.currency); throw new Error('The amount paid does not match. We will check it and contact you.'); }
-    return record(it, v.bank_tran_id || v.val_id, (v.card_brand || v.card_type || 'Card').replace(/-.*$/, '').trim() || 'Card');
+    if (Ledger.toPaisa(v.amount) !== Ledger.int(it.amount) || (v.currency && v.currency !== 'BDT')) { mark(it, 'review', 'Amount differs: ' + v.amount + ' ' + v.currency, v.bank_tran_id || v.val_id); throw new Error('The amount paid does not match. We will check it and contact you.'); }
+    return safeRecord(it, v.bank_tran_id || v.val_id, (v.card_brand || v.card_type || 'Card').replace(/-.*$/, '').trim() || 'Card');
   }
-  function mark(it, status, err) { DB.update(Master.id(), 'PayIntents', it.id, { status: status, error: String(err || '').slice(0, 300) }, 'online-payment'); }
+  function mark(it, status, err, trx) { var o = { status: status, error: String(err || '').slice(0, 300) }; if (trx) o.trx_id = String(trx); DB.update(Master.id(), 'PayIntents', it.id, o, 'online-payment'); }
+  /** The money is confirmed: record it; if recording fails, keep the transaction for the owner and tell the client the truth. */
+  function safeRecord(it, trx, method) {
+    try { return record(it, trx, method); } catch (e) {
+      try { mark(it, 'review', 'Paid, but not recorded: ' + e.message, trx); } catch (e2) { /* keep going */ }
+      try { var ctx = systemCtx(it.company_id); Notify.add(ctx, { level: 'error', code: 'paid_online_review', title: '\u26A0 ' + Ledger.fmt(it.amount) + ' paid online (' + trx + ') \u2014 please record it by hand', body: e.message, entity: '', entity_id: '' }); } catch (e3) { /* optional */ }
+      return { ok: true, title: 'Payment received', text: 'We received your payment. It will appear on your invoice after we confirm it \u2014 keep your transaction ID.', amount: Ledger.fmt(it.amount), trx: trx, sandbox: it.mode === 'sandbox' };
+    }
+  }
   function record(it, trx, method) {
     var out;
     DB.withLock(function () {
+      DB.load(Master.id(), 'PayIntents', true); // fresh from the Sheet: another confirmation may have just recorded it
       var fresh = Master.get('PayIntents', it.id);
       if (fresh.status === 'paid') { out = fresh; return; }
       var ctx = systemCtx(it.company_id);
       var inv = DB.get(ctx.ssId, 'Invoices', it.invoice_id);
+      if (!inv || inv.deleted_at) throw new Error('The invoice was deleted while the client was paying.');
+      var before = Invoices.decorate(ctx, inv).balance;
       var st = Company.settings(ctx);
       var methods = st.payment_methods || [];
       var m = methods.indexOf(method) >= 0 ? method : (it.gateway === 'bkash' && methods.indexOf('bKash') >= 0 ? 'bKash' : (methods.indexOf('Card') >= 0 ? 'Card' : 'Other'));
@@ -8825,6 +8884,7 @@ var PayOnline = (function () {
       DB.update(Master.id(), 'PayIntents', it.id, { status: 'paid', trx_id: String(trx || ''), payment_id: row.id, paid_at: DB.now(), error: '' }, 'online-payment');
       try { Notify.add(ctx, { level: 'info', code: 'paid_online', title: '\u{1F4B3} ' + Ledger.fmt(it.amount) + ' paid online for ' + inv.number, body: (it.gateway === 'bkash' ? 'bKash' : 'SSLCommerz') + ' \xB7 ' + trx + (it.mode === 'sandbox' ? ' \xB7 test mode' : ''), entity: 'client', entity_id: inv.client_id || '' }); } catch (e) { /* optional */ }
       try { Notify.onPayment(ctx, row); } catch (e) { /* Telegram is optional */ }
+      if (Ledger.int(it.amount) > before) try { Notify.add(ctx, { level: 'warn', code: 'paid_online_extra', title: '\u26A0 ' + inv.number + ' was paid ' + Ledger.fmt(Ledger.int(it.amount) - Math.max(0, before)) + ' more than it owed', body: 'Probably paid twice online. Check and refund, or keep it as an advance.', entity: 'client', entity_id: inv.client_id || '' }); } catch (e) { /* optional */ }
       out = Master.get('PayIntents', it.id);
     });
     return done(out, 'Thank you! Your payment was received.');
@@ -11080,7 +11140,8 @@ var Importer = (function () {
  * changes (a task, a lead, a note, a draft invoice, a payment reminder, a payment, a lead's stage, finishing a task).
  * It NEVER changes anything by itself: every change comes back as a proposal card, and the person presses "Do it".
  * "Do it" calls the normal server action with the person's own login, so the usual role checks, the features
- * matrix (team_access.js) and the audit log all apply. Reads also run through the same checks as the app.
+ * matrix (team_access.js) and the audit log all apply. Reads run through the same checks as the app (invoke), and
+ * the agent's own look-ups (search, the snapshot, finding a client or an invoice by name) follow the person's parts.
  *
  * Works with Claude (Anthropic Messages API, tool use) and every OpenAI-compatible API (function calling).
  * Each connection may hold several keys (AI.keysOf); connections are tried in priority order.
@@ -11113,10 +11174,11 @@ var Agent = (function () {
     if (!part.length) throw new Error('No ' + label + ' matches "' + q + '".');
     throw new Error('Several ' + label + 's match "' + q + '": ' + part.slice(0, 6).map(function (r) { return r[fields[0]]; }).join(', ') + '. Ask which one.');
   }
-  function client(ctx, q) { return findOne(DB.all(ctx.ssId, 'Clients'), q, 'client', ['name', 'contact_person', 'email', 'phone']); }
-  function lead(ctx, q) { return findOne(DB.all(ctx.ssId, 'Leads'), q, 'lead', ['name', 'company', 'email', 'phone']); }
-  function task(ctx, q) { return findOne(DB.all(ctx.ssId, 'Tasks').filter(function (t) { return t.status !== 'done'; }), q, 'open task', ['title']); }
-  function invoice(ctx, q) { return findOne(DB.all(ctx.ssId, 'Invoices').filter(function (r) { return r.kind === 'invoice'; }), q, 'invoice', ['number']); }
+  function needPart(ctx, key, what) { if (typeof AccessGuard !== 'undefined' && !AccessGuard.has(ctx, key)) throw new Error(what + ' are turned off for you.'); }
+  function client(ctx, q) { needPart(ctx, 'clients', 'Clients'); return findOne(DB.all(ctx.ssId, 'Clients'), q, 'client', ['name', 'contact_person', 'email', 'phone']); }
+  function lead(ctx, q) { needPart(ctx, 'leads', 'Leads'); return findOne(DB.all(ctx.ssId, 'Leads'), q, 'lead', ['name', 'company', 'email', 'phone']); }
+  function task(ctx, q) { needPart(ctx, 'work', 'Tasks'); return findOne(DB.all(ctx.ssId, 'Tasks').filter(function (t) { return t.status !== 'done'; }), q, 'open task', ['title']); }
+  function invoice(ctx, q) { needPart(ctx, 'invoices', 'Invoices'); return findOne(DB.all(ctx.ssId, 'Invoices').filter(function (r) { return r.kind === 'invoice'; }), q, 'invoice', ['number']); }
   function teamUsers(ctx) {
     var ids = {}; Master.all('Memberships').forEach(function (m) { if (m.company_id === ctx.companyId && m.role !== 'client') ids[m.user_id] = 1; });
     return Master.all('Users').filter(function (u) { return u.status !== 'disabled' && (ids[u.id] || u.is_super === '1'); });
@@ -11135,18 +11197,20 @@ var Agent = (function () {
   // ---------------------------------------------------------------- tools
   var TOOLS = [
     { name: 'business_snapshot', kind: 'read', description: 'A summary of the business: current cycle money, partners, funds, recent cycles, clients with monthly fees, leads, open tasks and team. Start here for broad questions.', params: {},
-      run: function (ctx) { return AI.context(ctx); } },
+      run: function (ctx) { needPart(ctx, 'dashboard', 'The owner dashboard and summaries'); return AI.context(ctx); } },
     { name: 'search', kind: 'read', description: 'Find clients, leads, invoices, tasks and team members whose name, number, phone or e-mail contains the words.', params: { query: { type: 'string', description: 'Words to look for' } }, required: ['query'],
       run: function (ctx, a) {
         var q = lc(a.query); if (!q) throw new Error('Give words to look for.');
         var has = function (r, f) { return f.some(function (k) { return lc(r[k]).indexOf(q) >= 0; }); };
-        return {
-          clients: DB.all(ctx.ssId, 'Clients').filter(function (r) { return has(r, ['name', 'contact_person', 'email', 'phone', 'website']); }).slice(0, 10).map(function (r) { return { name: r.name, contact: r.contact_person, phone: r.phone, email: r.email, status: r.status }; }),
-          leads: DB.all(ctx.ssId, 'Leads').filter(function (r) { return has(r, ['name', 'company', 'email', 'phone']); }).slice(0, 10).map(function (r) { return { name: r.name, company: r.company, stage: r.stage, next_followup: r.next_followup }; }),
-          invoices: DB.all(ctx.ssId, 'Invoices').filter(function (r) { return has(r, ['number', 'title']); }).slice(0, 10).map(function (r) { return { number: r.number, kind: r.kind, status: r.status, due: r.due_date }; }),
-          tasks: DB.all(ctx.ssId, 'Tasks').filter(function (r) { return has(r, ['title', 'notes']); }).slice(0, 10).map(function (r) { return { title: r.title, due: r.due_date, status: r.status }; }),
+        var on = function (key) { return typeof AccessGuard === 'undefined' || AccessGuard.has(ctx, key); };
+        var out = {
+          clients: !on('clients') ? 'turned off for you' : DB.all(ctx.ssId, 'Clients').filter(function (r) { return has(r, ['name', 'contact_person', 'email', 'phone', 'website']); }).slice(0, 10).map(function (r) { return { name: r.name, contact: r.contact_person, phone: r.phone, email: r.email, status: r.status }; }),
+          leads: !on('leads') ? 'turned off for you' : DB.all(ctx.ssId, 'Leads').filter(function (r) { return has(r, ['name', 'company', 'email', 'phone']); }).slice(0, 10).map(function (r) { return { name: r.name, company: r.company, stage: r.stage, next_followup: r.next_followup }; }),
+          invoices: !on('invoices') ? 'turned off for you' : DB.all(ctx.ssId, 'Invoices').filter(function (r) { return has(r, ['number', 'title']); }).slice(0, 10).map(function (r) { return { number: r.number, kind: r.kind, status: r.status, due: r.due_date }; }),
+          tasks: !on('work') ? 'turned off for you' : DB.all(ctx.ssId, 'Tasks').filter(function (r) { return has(r, ['title', 'notes']); }).slice(0, 10).map(function (r) { return { title: r.title, due: r.due_date, status: r.status }; }),
           team: teamUsers(ctx).filter(function (u) { return has(u, ['display_name', 'username']); }).map(function (u) { return { name: u.display_name || u.username, username: u.username }; })
         };
+        return out;
       } },
     { name: 'list_invoices', kind: 'read', description: 'Invoices with what is still owed. Filter by state (draft, sent, partial, overdue, paid, cancelled), by client, or only those with money still due.', params: { state: { type: 'string' }, client: { type: 'string', description: 'Client name' }, open_only: { type: 'boolean' } },
       run: function (ctx, a) {
@@ -11190,7 +11254,7 @@ var Agent = (function () {
         var d = { title: String(a.title).slice(0, 200), due_date: ymd(a.due_date, 'Due date'), priority: a.priority || 'Normal', notes: a.notes || '' };
         var who = a.assignee ? user(ctx, a.assignee) : ctx.user; d.assignee_user_id = who.id;
         var c = null, note = '';
-        if (a.client) { try { c = client(ctx, a.client); } catch (e) { if (!/^No client matches/.test(e.message)) throw e; note = a.client + ' is not a saved client, so the task is not linked to one.'; } }
+        if (a.client) { try { c = client(ctx, a.client); } catch (e) { if (/turned off/.test(e.message)) note = 'Not linked to a client (Clients are turned off for you).'; else if (/^No client matches/.test(e.message)) note = a.client + ' is not a saved client, so the task is not linked to one.'; else throw e; } }
         if (c) { d.entity = 'client'; d.entity_id = c.id; }
         return { title: 'New task', lines: [d.title, 'For ' + (who.display_name || who.username) + (d.due_date ? ' \xB7 due ' + d.due_date : '') + ' \xB7 ' + d.priority, c ? 'Client: ' + c.name : note, d.notes], route: 'records.save', args: { entity: 'tasks', data: d } };
       } },
@@ -11363,18 +11427,18 @@ var AccessGuard = (function () {
   // key, label, group, views (menu), route prefixes, record types (records.* entity)
   var CATALOG = [
     { key: 'dashboard', label: 'Owner dashboard', group: 'Home', views: ['dashboard'], routes: ['dashboard.'], entities: [] },
-    { key: 'payments', label: 'Payments & receipts', group: 'Money', views: ['payments', 'charges'], routes: ['reports.receiptPdf', 'reports.charges', 'invoices.markPaid', 'invoices.unmarkPaid', 'pay.'], entities: ['payments', 'adjustments'] },
-    { key: 'expenses', label: 'Expenses, vouchers & payroll', group: 'Money', views: ['expenses', 'recurring', 'payroll'], routes: ['payroll.', 'reports.voucherPdf'], entities: ['expenses', 'recurring'] },
+    { key: 'payments', label: 'Payments & receipts', group: 'Money', views: ['payments', 'charges'], routes: ['reports.receiptPdf', 'reports.charges', 'invoices.markPaid', 'invoices.unmarkPaid', 'pay.', 'receipts.email'], entities: ['payments', 'adjustments'] },
+    { key: 'expenses', label: 'Expenses, vouchers & payroll', group: 'Money', views: ['expenses', 'recurring', 'payroll'], routes: ['payroll.', 'reports.voucherPdf', 'expenses.confirmDrafts', 'recurring.generate'], entities: ['expenses', 'recurring'] },
     { key: 'invoices', label: 'Invoices, quotations & collections', group: 'Money', views: ['invoices', 'invoice', 'quotes', 'recurring-invoices', 'collections'], routes: ['invoices.', 'recurringInvoices.', 'collections.'], entities: ['recurringInvoices'] },
     { key: 'proposals', label: 'Proposals & agreements', group: 'Sales', views: ['proposals', 'proposal-template'], routes: ['proposals.'], entities: [] },
     { key: 'accounts', label: 'Accounts, reports & exports', group: 'Money', views: ['accounts', 'reports'], routes: ['accounts.', 'reports.yearly', 'reports.history', 'reports.exportCycle', 'reports.yearlyPdf'], entities: [] },
     { key: 'settlement', label: 'Overview, settlement, partners & funds', group: 'Money', views: ['settlement', 'funds', 'overview'], routes: ['overview', 'cycles.', 'cycle.', 'funds.', 'reports.partnerPdf'], entities: ['settlements', 'drawings', 'fundTransfers', 'partners', 'funds'] },
-    { key: 'clients', label: 'Clients, contacts & services', group: 'Sales', views: ['clients', 'client'], routes: ['clients.'], entities: ['clients', 'contacts', 'services', 'milestones', 'activities'] },
+    { key: 'clients', label: 'Clients, contacts & services', group: 'Sales', views: ['clients', 'client'], routes: ['clients.', 'reports.statementPdf', 'services.action', 'whatsapp.message'], entities: ['clients', 'contacts', 'services', 'milestones', 'activities'] },
     { key: 'leads', label: 'Leads, bookings & website capture', group: 'Sales', views: ['leads', 'bookings', 'capture'], routes: ['bookings.', 'lookup.', 'leads.'], entities: ['leads'] },
     { key: 'work', label: 'Tasks, projects & calendar', group: 'Work', views: ['work', 'board', 'tasks', 'projects', 'project', 'calendar', 'mytasks', 'inbox'], routes: ['work.board', 'work.task', 'work.move', 'work.comment', 'work.timer', 'work.logTime', 'work.projects', 'work.calendar'], entities: ['tasks', 'projects'] },
     { key: 'team', label: 'Team, attendance, leave & live monitor', group: 'Team', views: ['team', 'attendance', 'leave', 'live', 'activity', 'performance'], routes: ['work.attendance', 'work.leaves', 'work.decideLeave', 'work.teamToday', 'live.', 'activity.list'], entities: ['employees', 'announcements'] },
-    { key: 'kpis', label: 'KPIs & keyword ranks', group: 'Team', views: ['kpis', 'scorecard', 'keywords'], routes: ['kpi.', 'keywords.'], entities: [] },
-    { key: 'ai', label: 'AI assistant', group: 'Tools', views: ['ai'], routes: ['ai.chat', 'ai.parse', 'agent.'], entities: [] },
+    { key: 'kpis', label: 'KPIs & keyword ranks', group: 'Team', views: ['kpis', 'scorecard', 'keywords'], routes: ['kpi.', 'keywords.', 'team.kpis'], entities: [] },
+    { key: 'ai', label: 'AI assistant', group: 'Tools', views: ['ai'], routes: ['ai.chat', 'ai.parse', 'ai.quickParse', 'agent.'], entities: [] },
     { key: 'data', label: 'Data, backups & deleting', group: 'Admin', views: ['data', 'backups', 'import'], routes: ['data.', 'backups.'], entities: [] },
     { key: 'settings', label: 'Company settings, documents & signatures', group: 'Admin', views: ['settings', 'documents', 'signatures', 'google', 'connections', 'online-payments'], routes: ['settings.', 'company.', 'google.save', 'google.saveCompany', 'signatures.save', 'signatures.delete'], entities: [] }
   ];
@@ -11384,7 +11448,7 @@ var AccessGuard = (function () {
   // A tick never gives more than the role allows: the role check in api() still runs first.
   var ALL = CATALOG.map(function (f) { return f.key; });
   var DEFAULTS = { manager: ALL.slice(), editor: ALL.slice(), viewer: ALL.slice(), staff: ALL.slice() };
-  var DOC_KIND = { invoice: 'invoices', quote: 'invoices', quotation: 'invoices', proposal: 'proposals', agreement: 'proposals', receipt: 'payments', voucher: 'expenses', payslip: 'expenses', statement: 'clients', partner: 'settlement', yearly: 'accounts' };
+  var DOC_KIND = { invoice: 'invoices', quote: 'invoices', quotation: 'invoices', proposal: 'proposals', agreement: 'proposals', receipt: 'payments', voucher: 'expenses', payslip: 'expenses', salary: 'expenses', statement: 'clients', partner: 'settlement', yearly: 'accounts' };
   var READ = /\\.(list|get|mine|info|board|calendar|myDay|scorecard|summary|overview|model|rows|template|team|attendance|leaves|projects|task|record|history|matrix|forEdit|pdf|charges|yearly|teamToday|me|presets|lastUsed|search|export|rowsFor)$/;
   var READ_EXACT = { 'session.start': 1, boot: 1, batch: 1, 'auth.me': 1, 'auth.logout': 1, 'auth.viewAsEnd': 1, overview: 1, 'cycle.get': 1, 'docs.pdf': 1, 'docs.model': 1, 'reports.receiptPdf': 1, 'reports.voucherPdf': 1, 'reports.statementPdf': 1, 'assets.scriptFonts': 1, 'notifications.mine': 1, 'google.setup': 1, 'agent.chat': 1, 'agent.tools': 1, 'ai.chat': 1 };
   var QUIET = { 'presence.ping': 1, 'activity.heartbeat': 1, 'session.flush': 1, 'history.record': 0 };
@@ -11422,12 +11486,16 @@ var AccessGuard = (function () {
   function check(ctx, method, route, args) {
     if (ctx.viewAs) {
       if (QUIET[method]) return 'skip';
+      if (method === 'docs.export' && (args.share || ['pdf', 'html', 'csv'].indexOf(String(args.format || '').toLowerCase()) < 0)) throw forbidden('While viewing as someone, only PDF, HTML and CSV can be downloaded.');
       if (!(READ_EXACT[method] || READ.test(method))) throw forbidden('You are viewing the app as ' + (ctx.user.display_name || ctx.username) + ' \u2014 nothing can be changed. Press \u201CBack to me\u201D at the top.');
     }
     if (!ctx.companyId || ctx.isSuper || ctx.role === 'admin' || ctx.role === 'client' || !ctx.role) return 'ok';
     var f = featureOf(method, args || {});
     if (!f) return 'ok';
-    if (enabledFor(ctx, ctx.user, ctx.role).indexOf(f) < 0) throw forbidden('\u201C' + BY[f].label + '\u201D is turned off for you. Ask the owner if you need it.');
+    var on = enabledFor(ctx, ctx.user, ctx.role);
+    if (on.indexOf(f) < 0) throw forbidden('\u201C' + BY[f].label + '\u201D is turned off for you. Ask the owner if you need it.');
+    // the plain AI chat reads a summary of everything: it needs the owner dashboard part too
+    if (method === 'ai.chat' && on.indexOf('dashboard') < 0) throw forbidden('The AI chat needs \u201C' + BY.dashboard.label + '\u201D, which is turned off for you.');
     return 'ok';
   }
   function needOwner(ctx) { if (!ctx.isSuper) throw forbidden('Only the owner can do this.'); }
@@ -11506,7 +11574,12 @@ var AccessGuard = (function () {
     return { owner: to.id, name: to.display_name || to.username };
   }
 
-  return { check: check, enabledFor: enabledFor, featureOf: featureOf, overview: overview, saveMatrix: saveMatrix, savePerson: savePerson, viewAs: viewAs, viewAsEnd: viewAsEnd, transfer: transfer, CATALOG: CATALOG };
+  /** Is this part on for this person (owner and admins: always)? Used by the AI agent's own look-ups. */
+  function has(ctx, key) {
+    if (!ctx.companyId || ctx.isSuper || ctx.role === 'admin' || !ctx.role || ctx.role === 'client') return true;
+    return enabledFor(ctx, ctx.user, ctx.role).indexOf(key) >= 0;
+  }
+  return { has: has, check: check, enabledFor: enabledFor, featureOf: featureOf, overview: overview, saveMatrix: saveMatrix, savePerson: savePerson, viewAs: viewAs, viewAsEnd: viewAsEnd, transfer: transfer, CATALOG: CATALOG };
 })();
 
 (function () {
@@ -12043,7 +12116,7 @@ var Activity = (function () {
 
   /** Record one action of the signed-in person (kind: add, edit, done, email, pdf, attendance, share, login ...). */
   function note(ctx, kind, action, detail) {
-    if (!ctx || !ctx.user) return;
+    if (!ctx || !ctx.user || ctx.viewAs) return; // v2.2: the owner looking "as" someone is not that person's activity
     push({ ts: DB.now(), user_id: ctx.user.id, username: ctx.username, workspace_id: (ctx.company && ctx.company.workspace_id) || ctx.user.workspace_id || '',
       company_id: ctx.companyId || '', kind: String(kind || '').slice(0, 20), action: String(action || '').slice(0, 300), detail: String(detail || '').slice(0, 500), minutes: '' });
   }
@@ -14902,7 +14975,7 @@ var App = (function () {
   var CHANGES = [
     { v: '2.2.0', date: '2026-12-20', items: [
       'Every document in every format: PDF, HTML, Google Docs / Word, Google Sheets / Excel / CSV, Google Slides / PowerPoint, or saved in Drive \u2014 open fonts, the same look as the PDF.',
-      'View & edit: change any text of a document (or add a section), save, and every format and the client link use your version.',
+      'Document studio: the PDF / View button opens the document ready to edit \u2014 type anywhere, \u2715 remove any part (\u21BA bring it back), add paragraphs and sections anywhere, move sections, change the design; every format and the client link use your version.',
       'View as: the owner sees the app exactly as a team member or client sees it (read-only, with \u201CBack to me\u201D).',
       'Team & access: a roles & features matrix, features for one person, and handing over ownership.',
       'AI agent: looks things up by itself and prepares tasks, leads, notes, draft invoices, reminders and payments \u2014 you press \u201CDo it\u201D. Several keys per AI connection.',
@@ -15126,13 +15199,15 @@ var App = (function () {
        <li><b>\u09AE\u09BE\u09B2\u09BF\u0995\u09BE\u09A8\u09BE \u09B9\u09B8\u09CD\u09A4\u09BE\u09A8\u09CD\u09A4\u09B0:</b> <b>\u{1F451} Hand over ownership</b> \u2192 \u09A8\u09A4\u09C1\u09A8 \u09AE\u09BE\u09B2\u09BF\u0995 \u09AC\u09BE\u099B\u09C1\u09A8 \u2192 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u09BE\u09B8\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1 \u2192 TRANSFER OWNERSHIP \u09B2\u09BF\u0996\u09C1\u09A8\u0964 \u0986\u09AA\u09A8\u09BF \u09B8\u09AC \u0995\u09CB\u09AE\u09CD\u09AA\u09BE\u09A8\u09BF\u09A4\u09C7 \u0985\u09CD\u09AF\u09BE\u09A1\u09AE\u09BF\u09A8 \u09A5\u09BE\u0995\u09AC\u09C7\u09A8\u0964</li>
        <li><b>AI \u098F\u099C\u09C7\u09A8\u09CD\u099F:</b> <span class="kbd">AI assistant</span> \u2192 Agent mode \u099A\u09BE\u09B2\u09C1\u0964 \u09AF\u09C7\u09AE\u09A8 \u09B2\u09BF\u0996\u09C1\u09A8 \u201C\u0995\u09C7 \u099F\u09BE\u0995\u09BE \u09AC\u09BE\u0995\u09BF \u09B0\u09C7\u0996\u09C7\u099B\u09C7? \u0995\u09BE\u09B2 \u09AB\u09CB\u09A8 \u0995\u09B0\u09BE\u09B0 \u099F\u09BE\u09B8\u09CD\u0995 \u09AC\u09BE\u09A8\u09BE\u0993\u201D\u0964 AI \u09A8\u09BF\u099C\u09C7 \u0996\u09C1\u0981\u099C\u09C7 \u0995\u09BE\u09B0\u09CD\u09A1 \u09AC\u09BE\u09A8\u09BE\u09AC\u09C7 \u2014 \u0986\u09AA\u09A8\u09BF <b>Do it</b> \u099A\u09BE\u09AA\u09B2\u09C7 \u09A4\u09AC\u09C7\u0987 \u09B9\u09AC\u09C7\u0964 \u098F\u0995 \u0995\u09BE\u09A8\u09C7\u0995\u09B6\u09A8\u09C7 \u0995\u09AF\u09BC\u09C7\u0995\u099F\u09BE \u0995\u09C0 \u09B0\u09BE\u0996\u09BE \u09AF\u09BE\u09AF\u09BC (Extra keys)\u0964</li>
        <li><b>\u0985\u09A8\u09B2\u09BE\u0987\u09A8 \u09AA\u09C7\u09AE\u09C7\u09A8\u09CD\u099F:</b> <span class="kbd">Settings \u2192 Online payments</span> \u2192 bKash \u09AC\u09BE SSLCommerz \u2192 Set up \u2192 \u0995\u09C0 \u09AC\u09B8\u09BE\u09A8 \u2192 \u09AA\u09CD\u09B0\u09A5\u09AE\u09C7 Test mode \u2192 Check keys\u0964 \u09A4\u09BE\u09B0\u09AA\u09B0 \u0995\u09CD\u09B2\u09BE\u09AF\u09BC\u09C7\u09A8\u09CD\u099F\u09C7\u09B0 \u0987\u09A8\u09AD\u09AF\u09BC\u09C7\u09B8 \u09B2\u09BF\u0982\u0995\u09C7 <b>Pay with bKash</b> / <b>Card</b> \u09AC\u09BE\u099F\u09A8 \u0986\u09B8\u09C7; \u099F\u09BE\u0995\u09BE \u098F\u09B2\u09C7 \u09AA\u09C7\u09AE\u09C7\u09A8\u09CD\u099F \u0986\u09B0 \u09B0\u09BF\u09B8\u09BF\u099F \u09A8\u09BF\u099C\u09C7 \u09A8\u09BF\u099C\u09C7 \u09B9\u09AF\u09BC\u0964</li>
-       <li><b>\u09B8\u09AC \u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u099F:</b> \u09AF\u09C7\u0995\u09CB\u09A8\u09CB \u09A1\u0995\u09C1\u09AE\u09C7\u09A8\u09CD\u099F\u09C7 <b>\u2B07 All formats\u2026</b> \u2014 PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive\u0964 <b>\u{1F441} View &amp; edit</b> \u2192 Edit texts \u2192 \u09AC\u09A6\u09B2\u09BE\u09A8 \u2192 Save \u2014 \u09B8\u09AC \u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u099F\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09B2\u09C7\u0996\u09BE \u09AF\u09BE\u09AF\u09BC\u0964</li></ul>\`,
+       <li><b>\u09B8\u09AC \u09AB\u09B0\u09AE\u09CD\u09AF\u09BE\u099F:</b> \u09AF\u09C7\u0995\u09CB\u09A8\u09CB \u09A1\u0995\u09C1\u09AE\u09C7\u09A8\u09CD\u099F\u09C7 <b>\u2B07 All formats\u2026</b> \u2014 PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive\u0964</li>
+       <li><b>\u09AD\u09BF\u0989 \u09AE\u09CB\u09A1\u09C7 \u098F\u09A1\u09BF\u099F (\u09B8\u09CD\u099F\u09C1\u09A1\u09BF\u0993):</b> \u09AF\u09C7\u0995\u09CB\u09A8\u09CB \u09A1\u0995\u09C1\u09AE\u09C7\u09A8\u09CD\u099F\u09C7\u09B0 <b>PDF</b> \u09AC\u09BE <b>View</b> \u099A\u09BE\u09AA\u09B2\u09C7\u0987 \u09A1\u0995\u09C1\u09AE\u09C7\u09A8\u09CD\u099F \u0996\u09CB\u09B2\u09C7 \u2014 \u09AF\u09C7\u0995\u09CB\u09A8\u09CB \u09B2\u09C7\u0996\u09BE\u09AF\u09BC \u0995\u09CD\u09B2\u09BF\u0995 \u0995\u09B0\u09C7 \u09B2\u09BF\u0996\u09C1\u09A8\u0964 \u0995\u09CB\u09A8\u09CB \u0985\u0982\u09B6\u09C7\u09B0 \u0989\u09AA\u09B0 \u09AE\u09BE\u0989\u09B8 \u09B0\u09BE\u0996\u09B2\u09C7 <b>\u2715</b> (\u09AE\u09C1\u099B\u09C1\u09A8), <b>\u2191 \u2193</b> (\u09B8\u09B0\u09BE\u09A8), <b>\uFF0B Paragraph</b>; \u09A6\u09C1\u0987 \u0985\u0982\u09B6\u09C7\u09B0 \u09AE\u09BE\u099D\u09C7 <b>\uFF0B New section here</b>\u0964 <b>\u{1F3A8} Design</b> \u2014 \u098F\u0987 \u09A1\u0995\u09C1\u09AE\u09C7\u09A8\u09CD\u099F\u09C7\u09B0 \u09B0\u0982 \u0993 \u09B8\u09CD\u099F\u09BE\u0987\u09B2\u0964 <b>Save</b> (Ctrl+S) \u2014 PDF, Word, Sheets, Slides, HTML, \u0995\u09CD\u09B2\u09BE\u09AF\u09BC\u09C7\u09A8\u09CD\u099F \u09B2\u09BF\u0982\u0995 \u09B8\u09AC\u0996\u09BE\u09A8\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AD\u09BE\u09B0\u09CD\u09B8\u09A8\u0964 \u09AE\u09C1\u099B\u09C7 \u09AB\u09C7\u09B2\u09BE \u0985\u0982\u09B6 <b>\u21BA Show</b> \u09A6\u09BF\u09AF\u09BC\u09C7 \u09AB\u09C7\u09B0\u09A4 \u0986\u09A8\u09BE \u09AF\u09BE\u09AF\u09BC; <b>\u21BA Original</b> \u09A6\u09BF\u09B2\u09C7 \u0986\u0997\u09C7\u09B0 \u09AE\u09A4\u09CB\u0964</li></ul>\`,
       \`<ul><li><b>View as:</b> <span class="kbd">Settings \u2192 Team &amp; access</span> \u2192 <b>\u{1F441} View as</b> next to a person. You see exactly what they see \u2014 nothing can be changed. <b>Back to me</b> in the purple bar at the top.</li>
        <li><b>Feature ticks:</b> on the same page, <b>Roles &amp; features</b> \u2014 untick a part for a role \u2192 Save roles. For one person: <b>Features</b> next to them. The server checks it on every action.</li>
        <li><b>Hand over ownership:</b> <b>\u{1F451} Hand over ownership</b> \u2192 choose the new owner \u2192 your password \u2192 type TRANSFER OWNERSHIP. You stay an admin in every company.</li>
        <li><b>AI agent:</b> <span class="kbd">AI assistant</span> \u2192 Agent mode on. Write for example \u201CWho owes us money? Make tasks to call them tomorrow.\u201D The AI looks it up and prepares cards \u2014 nothing happens until you press <b>Do it</b>. A connection can hold several keys (Extra keys).</li>
        <li><b>Online payments:</b> <span class="kbd">Settings \u2192 Online payments</span> \u2192 bKash or SSLCommerz \u2192 Set up \u2192 keys \u2192 start in Test mode \u2192 Check keys. Then the client's invoice link shows <b>Pay with bKash</b> / <b>Card</b>; when the money arrives, the payment and receipt are recorded by themselves.</li>
-       <li><b>Every format:</b> on any document, <b>\u2B07 All formats\u2026</b> \u2014 PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive. <b>\u{1F441} View &amp; edit</b> \u2192 Edit texts \u2192 change \u2192 Save \u2014 every format uses your text.</li></ul>\`] },
+       <li><b>Every format:</b> on any document, <b>\u2B07 All formats\u2026</b> \u2014 PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive.</li>
+       <li><b>Edit in view mode (the studio):</b> the <b>PDF</b> or <b>View</b> button of any document opens it ready to edit \u2014 click any text and type. Hover a part for <b>\u2715</b> (remove), <b>\u2191 \u2193</b> (move), <b>\uFF0B Paragraph</b>; <b>\uFF0B New section here</b> between sections. <b>\u{1F3A8} Design</b> \u2014 colours and style of this document. <b>Save</b> (Ctrl+S) \u2014 PDF, Word, Sheets, Slides, HTML and the client link all use it. <b>\u21BA Show</b> brings a removed part back; <b>\u21BA Original</b> undoes everything.</li></ul>\`] },
 
     { id: 'update', who: 'admin', t: ['\u09AD\u09AC\u09BF\u09B7\u09CD\u09AF\u09A4\u09C7 \u0986\u09AA\u09A1\u09C7\u099F \u2014 \u09A8\u09A4\u09C1\u09A8 Claude \u09AC\u09BE \u09A1\u09C7\u09AD\u09C7\u09B2\u09AA\u09BE\u09B0 \u09A6\u09BF\u09AF\u09BC\u09C7', 'Future updates \u2014 with a new Claude chat or a developer'], b: [
       \`<p>\u09AA\u09C1\u09B0\u09CB \u0995\u09CB\u09A1 \u0986\u09B0 \u09A4\u09BE\u09B0 \u0987\u09A4\u09BF\u09B9\u09BE\u09B8 GitHub-\u098F \u0986\u099B\u09C7, \u09A4\u09BE\u0987 \u0995\u09BF\u099B\u09C1\u0987 \u09B9\u09BE\u09B0\u09BE\u09AC\u09C7 \u09A8\u09BE\u0964 \u0995\u09CB\u09A1 \u09A1\u09BE\u0989\u09A8\u09B2\u09CB\u09A1 \u0995\u09B0\u09A4\u09C7: GitHub \u09AA\u09C7\u099C \u2192 \u09B8\u09AC\u09C1\u099C <span class="kbd">Code</span> \u2192 <span class="kbd">Download ZIP</span>\u0964</p>
@@ -16703,7 +16778,7 @@ var App = (function () {
       A.rpc('auth.viewAs', { user_id: u.id }).then(function (r) {
         try { sessionStorage.setItem(OWNER_KEY, S.token); } catch (e) { /* private mode */ }
         A.clearCache();
-        A.afterLogin({ token: r.token, user: r.user || {} });
+        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) });
       }).catch(A.fail);
     });
   };
@@ -17994,7 +18069,11 @@ var App = (function () {
   .dv-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; position: sticky; top: 0; z-index: 5; background: var(--surface); padding: 8px 0 10px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
   .dv-wrap { background: #eef2f6; border-radius: 12px; padding: 10px; max-height: 70vh; overflow: auto; }
   .dv-wrap .page { margin: 0 auto; }
-  .dv-hint { font-size: 12px; color: var(--slate); }
+  .dv-hint { font-size: 12px; color: var(--slate); margin-bottom: 6px; }
+  .dv-design { background: var(--surface-2, #f4f7fa); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+  .studio .dv-wrap { max-height: 72vh; }
+  @media (max-width: 640px) { .studio .dv-bar { gap: 5px; } .studio .dv-bar .btn { padding: 6px 10px; font-size: 13px; min-height: 34px; } .studio .dv-hint { font-size: 11px; } .studio .dv-wrap { padding: 4px; max-height: 64vh; } }
+  .studio [contenteditable=true]:empty:before { content: 'Write here\u2026'; color: #9aa6b5; }
 </style>
 <script>
 (function () {
@@ -18018,20 +18097,21 @@ var App = (function () {
   A.docMenu = function (kind, id, o) {
     o = o || {};
     var canLink = ['invoice', 'quote', 'agreement', 'proposal', 'receipt'].indexOf(kind) >= 0 && A.can('editor');
-    var box = el(String(html\`<div class="stack-sm"><div class="fmt-grid">\${FORMATS.filter(function (f) { return f[0] !== 'link' || canLink; }).map(function (f) {
+    var editor = A.can('editor') && !(S.boot && S.boot.viewAs);
+    var box = el(String(html\`<div class="stack-sm"><div class="fmt-grid">\${FORMATS.filter(function (f) { return (f[0] !== 'link' || canLink) && (editor || ['pdf', 'html', 'csv'].indexOf(f[0]) >= 0); }).map(function (f) {
       return html\`<button class="fmt" type="button" data-f="\${f[0]}"><span class="ic" style="background:\${f[3]}">\${f[0] === 'gdoc' || f[0] === 'gsheet' || f[0] === 'gslides' ? 'G' : f[0].toUpperCase().slice(0, 4)}</span><span><b>\${f[1]}</b><small>\${f[2]}</small></span></button>\`; })}</div>
-      <label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>
+      \${editor ? html\`<label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>\` : html\`<div class="tiny muted">Word, Excel, PowerPoint and Google files are made in the company Drive \u2014 an editor can make them.</div>\`}
       <div class="tiny muted">Every format shows the same document, with the texts you changed in \u201CView &amp; edit\u201D. Google files are made in your Drive \u2192 Everstone CRM \u2192 \${S.boot.company ? S.boot.company.name : 'company'} \u2192 Documents.</div></div>\`));
     var m = A.modal({ title: 'Download / save the ' + (LABEL[kind] || 'document'), body: box, wide: true });
     box.addEventListener('click', function (e) {
       var b = e.target.closest('[data-f]'); if (!b) return;
-      var f = b.getAttribute('data-f'), share = $('[data-share]', box).checked;
+      var f = b.getAttribute('data-f'), share = !!($('[data-share]', box) && $('[data-share]', box).checked);
       if (f === 'link') {
         b.disabled = true;
         A.rpc('docs.share', { kind: kind === 'receipt' ? 'receipt' : kind, id: id }).then(function (r) { if (A.copy) A.copy(r.url); A.toast('Live link copied: ' + r.url, { link: r.url }); }).catch(A.fail).then(function () { b.disabled = false; });
         return;
       }
-      if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(A.download).catch(A.fail).then(function () { b.disabled = false; }); return; }
+      if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (pf) { A.previewPdf(pf); }).catch(A.fail).then(function () { b.disabled = false; }); return; }
       if (window.__demo && /^(gdoc|gsheet|gslides|docx|xlsx|pptx|drive)$/.test(f)) { A.toast('In the live app this makes a real ' + b.querySelector('b').textContent + ' in your Google Drive. (The demo has no Drive.)'); return; }
       b.disabled = true; var old = b.querySelector('small').textContent; b.querySelector('small').textContent = 'Making it\u2026';
       A.rpc('docs.export', { kind: kind, id: id, format: f, share: share }).then(function (r) {
@@ -18042,7 +18122,7 @@ var App = (function () {
     return m;
   };
 
-  // ------------------------------------------------------------------ View & edit
+  // ------------------------------------------------------------------ View & edit (the document studio)
   function getPath(o, path) {
     var p = path.split('.');
     for (var i = 0; i < p.length; i++) { if (o === null || o === undefined) return undefined; o = o[/^\\d+$/.test(p[i]) ? +p[i] : p[i]]; }
@@ -18053,61 +18133,229 @@ var App = (function () {
       var items = $$('li, div', node).filter(function (x) { return !x.querySelector('li, div'); }).map(function (x) { return x.textContent.trim(); }).filter(Boolean);
       return (items.length ? items : node.innerText.split('\\n').map(function (x) { return x.trim(); }).filter(Boolean)).join('\\n');
     }
+    if (/\\.text$/.test(node.getAttribute('data-k') || '') && /^\\+sections\\./.test(node.getAttribute('data-k'))) {
+      var ps = $$('p, div', node).map(function (x) { return x.innerText.trim(); }).filter(Boolean);
+      return ps.length ? ps.join('\\n\\n') : node.innerText.trim();
+    }
     return node.innerText.replace(/\\s+\\n/g, '\\n').trim();
   }
-  /** The document as the client sees it; "Edit texts" makes the words editable; Save keeps them for every format. */
-  A.docView = function (kind, id) {
-    var box = el('<div><div class="dv-bar"></div><div class="dv-hint" data-hint></div><div class="dv-wrap" data-doc></div></div>');
-    var state = { editing: false, data: null };
-    var m = A.modal({ title: (LABEL[kind] ? LABEL[kind].charAt(0).toUpperCase() + LABEL[kind].slice(1) : 'Document') + ' \u2014 view & edit', body: box, wide: true, sticky: true });
-    function draw() {
-      var d = state.data;
-      var bar = $('.dv-bar', box);
-      bar.innerHTML = String(html\`\${state.editing ? html\`<button class="btn primary" type="button" data-v="save">\u{1F4BE} Save changes</button><button class="btn" type="button" data-v="addsec">+ Add a section</button><button class="btn ghost" type="button" data-v="cancel">Cancel</button>\`
-        : html\`\${d.editable ? html\`<button class="btn primary" type="button" data-v="edit">\u270E Edit texts</button>\` : ''}<button class="btn" type="button" data-v="formats">\u2B07 Download / save as\u2026</button><button class="btn" type="button" data-v="print">\u{1F5A8} Print</button>\${d.editable && Object.keys(d.edits || {}).length ? html\`<button class="btn ghost" type="button" data-v="reset">\u21BA Back to the original</button>\` : ''}\`}
-        <span class="grow"></span>\${Object.keys(d.edits || {}).length ? html\`<span class="badge gold">\${Object.keys(d.edits).length} text\${Object.keys(d.edits).length === 1 ? '' : 's'} changed</span>\` : ''}\`);
-      $('[data-hint]', box).textContent = state.editing ? 'Click any text with a dotted line and type. Amounts come from your records and do not change here. Save \u2014 then every format (PDF, Word, Sheets, the client link\u2026) uses your words.' : '';
-      $('[data-doc]', box).innerHTML = DocHtml.render(d.model, { editable: state.editing });
+  function clone(o) { return JSON.parse(JSON.stringify(o || {})); }
+  function norm(ov) {
+    ov = clone(ov);
+    if (!Array.isArray(ov['-hide'])) ov['-hide'] = [];
+    if (!ov['+para'] || typeof ov['+para'] !== 'object') ov['+para'] = {};
+    if (!Array.isArray(ov['+sections'])) ov['+sections'] = [];
+    return ov;
+  }
+  /** What is sent to the server: empty additions dropped, new sections renumbered in the saved order. */
+  function packed(ov, base) {
+    var out = clone(ov);
+    Object.keys(out['+para'] || {}).forEach(function (k) { out['+para'][k] = out['+para'][k].map(function (t) { return String(t || '').trim(); }).filter(Boolean); if (!out['+para'][k].length) delete out['+para'][k]; });
+    var keep = [], map = {};
+    (out['+sections'] || []).forEach(function (x, i) { if (String(x.heading || '').trim() || String(x.text || '').trim()) { map['n' + i] = 'n' + keep.length; keep.push({ heading: String(x.heading || '').trim(), text: String(x.text || '').trim() }); } });
+    out['+sections'] = keep;
+    if (out['~sections']) out['~sections'] = out['~sections'].map(function (id) { return /^n/.test(id) ? map[id] : id; }).filter(Boolean);
+    if (out['~sections'] && base) { // the natural order (originals, then new sections) is not a change
+      var nat = (base.sections || []).map(function (x, i) { return x ? 's' + i : null; }).filter(Boolean).concat(keep.map(function (x, i) { return 'n' + i; }));
+      if (out['~sections'].join() === nat.join()) delete out['~sections'];
     }
-    function load() { if (A.loadScriptFonts) A.loadScriptFonts(); return A.rpc('docs.forEdit', { kind: kind, id: id }).then(function (d) { state.data = d; draw(); }).catch(function (e) { A.fail(e); }); }
+    ['-hide', '+sections', '~sections'].forEach(function (k) { if (Array.isArray(out[k]) && !out[k].length) delete out[k]; });
+    if (out['+para'] && !Object.keys(out['+para']).length) delete out['+para'];
+    return out;
+  }
+  function countChanges(ov) {
+    var n = 0;
+    Object.keys(ov || {}).forEach(function (k) {
+      if (k === '-hide' || k === '+sections') n += (ov[k] || []).length;
+      else if (k === '+para') Object.keys(ov[k] || {}).forEach(function (q) { n += (ov[k][q] || []).filter(function (t) { return String(t).trim(); }).length; });
+      else if (k !== '~sections') n++;
+    });
+    return n;
+  }
+  var STYLES = [['classic', 'Classic \u2014 navy band'], ['brand', 'Brand colours'], ['minimal', 'Minimal \u2014 light header']];
+
+  /**
+   * The document studio: the document exactly as the client sees it. Team members who may edit can click any
+   * text and type, remove any part (\u2715, and bring it back), add paragraphs and sections anywhere, move sections,
+   * and change the design of this one document. Save \u2192 every format (PDF, Word, Sheets, Slides, HTML, the
+   * client link) uses it. Amounts come from the records and never change here.
+   */
+  A.docView = function (kind, id, opts) {
+    opts = opts || {};
+    var box = el('<div class="studio"><div class="dv-bar"></div><div class="dv-design" hidden></div><div class="dv-hint" data-hint></div><div class="dv-wrap" data-doc></div></div>');
+    var state = { editing: false, data: null, ov: null, saved: '{}', clean: false };
+    var m = A.modal({ title: (LABEL[kind] ? LABEL[kind].charAt(0).toUpperCase() + LABEL[kind].slice(1) : 'Document'), body: box, wide: true, sticky: true });
+    var root = function () { return $('[data-doc]', box); };
+    function dirty() { return JSON.stringify(packed(state.ov || {}, state.data && state.data.base)) !== state.saved; }
+    /** Before asking "is anything unsaved?", take in what was typed (never during a re-draw: the page is the old one then). */
+    function typedDirty() { if (state.editing && !state.clean) collect(); return state.editing && dirty(); }
+    /** The order of the sections as the editor has it (also in the clean view, where the page has no markers). */
+    function currentOrder() { return DocHtml.applyOverrides(state.data.base, state.ov, { annotate: true }).sections.map(function (x) { return x._id; }); }
+
+    /** Everything typed so far goes into state.ov (before any re-draw). */
+    function collect() {
+      if (!state.editing || !state.ov) return;
+      var ov = state.ov, d = state.data;
+      $$('[data-k]', root()).forEach(function (node) {
+        var k = node.getAttribute('data-k'), val = readEditable(node), mm;
+        if ((mm = /^\\+para\\.(sections\\.\\d+)\\.(\\d+)$/.exec(k))) { if (ov['+para'][mm[1]]) ov['+para'][mm[1]][+mm[2]] = val; return; }
+        if ((mm = /^\\+sections\\.(\\d+)\\.(heading|text)$/.exec(k))) { if (ov['+sections'][+mm[1]]) ov['+sections'][+mm[1]][mm[2]] = val; return; }
+        if (val === node.getAttribute('data-init')) return; // not touched (also keeps texts that are made, like the footer)
+        var was = getPath(d.base, k);
+        if (String(was === undefined || was === null ? '' : was).trim() === val) delete ov[k]; else ov[k] = val;
+      });
+      var ids = $$('[data-sec]', root()).map(function (n) { return n.getAttribute('data-sec'); });
+      if (ids.length) ov['~sections'] = ids;
+    }
+
+    function draw(focusSel) {
+      var d = state.data;
+      var ed = state.editing && !state.clean;
+      var n = countChanges(state.editing ? state.ov : d.edits), unsaved = state.editing && dirty();
+      $('.dv-bar', box).innerHTML = String(html\`\${state.editing ? html\`<button class="btn primary" type="button" data-v="save">\u{1F4BE} Save\${unsaved ? ' *' : ''}</button>
+          <button class="btn" type="button" data-v="design">\u{1F3A8} Design</button>
+          <button class="btn" type="button" data-v="addsec">\uFF0B Section</button>
+          <button class="btn ghost" type="button" data-v="clean">\${state.clean ? '\u270E Back to editing' : '\u{1F441} Clean view'}</button>
+          \${unsaved ? html\`<button class="btn ghost" type="button" data-v="undo">\u21B6 Undo unsaved</button>\` : ''}\`
+        : html\`\${d.editable ? html\`<button class="btn primary" type="button" data-v="edit">\u270E Edit</button>\` : ''}\`}
+        <button class="btn" type="button" data-v="pdf">\u{1F4C4} PDF</button><button class="btn" type="button" data-v="formats">\u2B07 All formats\u2026</button><button class="btn" type="button" data-v="print">\u{1F5A8} Print</button>
+        \${d.editable && countChanges(d.edits) ? html\`<button class="btn ghost" type="button" data-v="reset">\u21BA Original</button>\` : ''}
+        <span class="grow"></span>\${unsaved ? html\`<span class="badge warn">Not saved yet</span>\` : n ? html\`<span class="badge gold">\${n} change\${n === 1 ? '' : 's'} saved</span>\` : ''}\`);
+      $('[data-hint]', box).innerHTML = ed ? 'Click any text and type (Ctrl+S saves). Hover a part for <b>\u2715</b> (remove), <b>\u2191 \u2193</b> (move) and <b>\uFF0B Paragraph</b>; <b>\uFF0B New section here</b> appears between sections. Amounts and items come from your records \u2014 change them with <b>Edit</b> on the document itself.' : '';
+      var model = state.editing ? DocHtml.applyOverrides(d.base, state.ov, { annotate: !state.clean }) : d.model;
+      root().innerHTML = DocHtml.render(model, { editable: ed });
+      $$('[data-k]', root()).forEach(function (node) { node.setAttribute('data-init', readEditable(node)); });
+      if (focusSel) { var f = $(focusSel, root()); if (f) { f.focus(); try { var r = document.createRange(); r.selectNodeContents(f); var s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); } catch (e) { /* fine */ } f.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
+    }
+    function startEditing() { state.editing = true; state.clean = false; state.ov = norm(state.data.edits); state.saved = JSON.stringify(packed(state.ov, state.data.base)); draw(); }
+    function load() {
+      if (A.loadScriptFonts) A.loadScriptFonts();
+      return A.rpc('docs.forEdit', { kind: kind, id: id }).then(function (d) {
+        state.data = d;
+        var t = (d.model && d.model.title) || ''; if (t) $('.mh h2', m.el).textContent = t.charAt(0) + t.slice(1).toLowerCase() + (d.model.meta && d.model.meta[0] && d.model.meta[0].value ? ' \xB7 ' + d.model.meta[0].value : '');
+        if (d.editable && opts.edit !== false) startEditing(); else draw();
+      }).catch(function (e) { A.fail(e); });
+    }
+    function designPanel() {
+      var p = $('.dv-design', box), t = DocHtml.applyOverrides(state.data.base, state.ov, { annotate: true }).theme || {};
+      p.hidden = !p.hidden;
+      if (p.hidden) return;
+      p.innerHTML = String(html\`<div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end">
+        <label class="field" style="min-width:210px"><span>Style</span><select data-d="style">\${STYLES.map(function (x) { return html\`<option value="\${x[0]}" \${t.style === x[0] ? 'selected' : ''}>\${x[1]}</option>\`; })}</select></label>
+        <label class="field"><span>Main colour</span><input type="color" data-d="primary" value="\${t.primary || '#1C2A5A'}" style="width:64px;height:38px;padding:2px"></label>
+        <label class="field"><span>Accent colour</span><input type="color" data-d="accent" value="\${t.accent || '#C9A13B'}" style="width:64px;height:38px;padding:2px"></label>
+        <button class="btn sm" type="button" data-d="reset">Company design</button>
+        <span class="tiny muted">Only for this document. The company design is in Settings \u2192 Documents.</span></div>\`);
+      $$('[data-d]', p).forEach(function (x) {
+        var ev = x.tagName === 'BUTTON' ? 'click' : 'input';
+        x.addEventListener(ev, function () {
+          collect();
+          if (x.dataset.d === 'reset') { ['theme.style', 'theme.primary', 'theme.accent'].forEach(function (k) { delete state.ov[k]; }); p.hidden = true; designPanel(); }
+          else state.ov['theme.' + x.dataset.d] = x.value;
+          draw();
+        });
+      });
+    }
+    function sectionIdOf(btn) { var blk = btn.closest('[data-b]'); var sec = blk && blk.querySelector('[data-sec]'); return sec ? sec.getAttribute('data-sec') : ''; }
+
     box.addEventListener('click', function (e) {
+      var act = e.target.closest('[data-act]');
+      if (act && state.editing) {
+        e.preventDefault();
+        collect();
+        var ov = state.ov, a = act.getAttribute('data-act'), blk = act.closest('[data-b]');
+        var key = act.getAttribute('data-key') || (blk && blk.getAttribute('data-b'));
+        var focus = null;
+        if (a === 'hide' && key) { if (ov['-hide'].indexOf(key) < 0) ov['-hide'].push(key); }
+        if (a === 'show' && key) ov['-hide'] = ov['-hide'].filter(function (k) { return k !== key; });
+        if (a === 'drop' && key) {
+          var mm = /^\\+para\\.(sections\\.\\d+)\\.(\\d+)$/.exec(key), m2 = /^\\+sections\\.(\\d+)$/.exec(key);
+          if (mm && ov['+para'][mm[1]]) ov['+para'][mm[1]].splice(+mm[2], 1);
+          if (m2) {
+            var gone = +m2[1];
+            ov['+sections'].splice(gone, 1);
+            ov['~sections'] = (ov['~sections'] || []).filter(function (x) { return x !== 'n' + gone; }).map(function (x) { var q = /^n(\\d+)$/.exec(x); return q && +q[1] > gone ? 'n' + (+q[1] - 1) : x; });
+          }
+        }
+        if (a === 'up' || a === 'down') {
+          var ids = ov['~sections'] || [], sid = sectionIdOf(act), i = ids.indexOf(sid), j = a === 'up' ? i - 1 : i + 1;
+          if (i >= 0 && j >= 0 && j < ids.length) { ids[i] = ids[j]; ids[j] = sid; }
+        }
+        if (a === 'addp' && key) {
+          var list = ov['+para'][key] = ov['+para'][key] || [];
+          list.push('');
+          focus = '[data-k="+para.' + key + '.' + (list.length - 1) + '"]';
+        }
+        if (a === 'addsec') {
+          ov['+sections'].push({ heading: 'New section', text: '' });
+          var nid = 'n' + (ov['+sections'].length - 1), after = act.getAttribute('data-after') || '';
+          var order = (ov['~sections'] || []).filter(function (x) { return x !== nid; });
+          var at = after ? order.indexOf(after) + 1 : 0;
+          order.splice(at, 0, nid); ov['~sections'] = order;
+          focus = '[data-k="+sections.' + (ov['+sections'].length - 1) + '.heading"]';
+        }
+        draw(focus);
+        return;
+      }
       var b = e.target.closest('[data-v]'); if (!b) return;
       var v = b.getAttribute('data-v'), d = state.data;
-      if (v === 'edit') { state.editing = true; draw(); }
-      if (v === 'cancel') { state.editing = false; draw(); }
-      if (v === 'formats') A.docMenu(kind, id);
-      if (v === 'print') { var w = window.open('', '_blank'); if (w) { w.document.write('<!DOCTYPE html><html><head><title>' + A.esc(d.fileName || 'Document') + '</title></head><body style="margin:0">' + DocHtml.render(d.model, {}) + '</body></html>'); w.document.close(); setTimeout(function () { w.print(); }, 600); } }
-      if (v === 'reset') { if (!confirm('Put every text back to the original?')) return; A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: {} }).then(function (r) { state.data = r; A.toast('Back to the original.'); draw(); }).catch(A.fail); }
-      if (v === 'addsec') {
-        var host = $('[data-doc] .body', box) || $('[data-doc]', box);
-        var sec = el('<div class="sec" data-added="1"><h3 contenteditable="true" style="outline:1px dashed #1f6f9c">New section title</h3><p contenteditable="true" style="outline:1px dashed #1f6f9c;min-height:40px">Write here\u2026</p></div>');
-        host.appendChild(sec); sec.querySelector('h3').focus();
+      if (v === 'edit') startEditing();
+      if (v === 'clean') { collect(); state.clean = !state.clean; draw(); }
+      if (v === 'undo') { if (confirm('Forget the changes you have not saved?')) { state.ov = norm(state.data.edits); draw(); } }
+      if (v === 'design') { collect(); designPanel(); }
+      if (v === 'addsec') { collect(); var ids2 = currentOrder(); state.clean = false; state.ov['+sections'].push({ heading: 'New section', text: '' }); state.ov['~sections'] = ids2.concat(['n' + (state.ov['+sections'].length - 1)]); draw('[data-k="+sections.' + (state.ov['+sections'].length - 1) + '.heading"]'); }
+      if (v === 'formats') { if (typedDirty()) { A.toast('Save first, so every format has your changes.'); return; } A.docMenu(kind, id); }
+      if (v === 'pdf') { if (typedDirty()) { A.toast('Save first, so the PDF has your changes.'); return; } b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (f) { A.previewPdf(f); }).catch(A.fail).then(function () { b.disabled = false; }); }
+      if (v === 'print') {
+        if (state.editing) collect();
+        var pm = state.editing ? DocHtml.applyOverrides(d.base, state.ov) : d.model;
+        var w = window.open('', '_blank'); if (w) { w.document.write(DocHtml.render(pm, { standalone: true, title: d.fileName || 'Document' })); w.document.close(); setTimeout(function () { w.print(); }, 700); }
       }
+      if (v === 'reset') { if (!confirm('Put the whole document back to the original (texts, removed parts, added sections, design)?')) return; A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: {} }).then(function (r) { state.data = r; A.toast('Back to the original.'); startEditing(); }).catch(A.fail); }
       if (v === 'save') {
-        var ov = {}, added = [];
-        $$('[data-doc] [data-k]', box).forEach(function (node) {
-          var k = node.getAttribute('data-k');
-          var mm = k.match(/^sections\\.(\\d+)\\./);
-          if (mm && d.model.sections[+mm[1]] && d.model.sections[+mm[1]]._added) return; // collected below
-          var val = readEditable(node), was = getPath(d.base, k);
-          if (String(was === undefined ? '' : was).trim() !== val) ov[k] = val;
-        });
-        // sections added earlier (kept) and new ones
-        (d.model.sections || []).forEach(function (s, i) {
-          if (!s._added) return;
-          var hN = $('[data-doc] [data-k="sections.' + i + '.heading"]', box);
-          var ps = $$('[data-doc] [data-k^="sections.' + i + '.paragraphs."]', box).map(function (n) { return n.innerText.trim(); }).filter(Boolean);
-          added.push({ heading: hN ? hN.innerText.trim() : s.heading, text: ps.join('\\n\\n') });
-        });
-        $$('[data-doc] [data-added]', box).forEach(function (sec) { var hh = sec.querySelector('h3').innerText.trim(), tt = sec.querySelector('p').innerText.trim(); if ((hh && hh !== 'New section title') || (tt && tt !== 'Write here\u2026')) added.push({ heading: hh === 'New section title' ? '' : hh, text: tt === 'Write here\u2026' ? '' : tt }); });
-        if (added.length) ov['+sections'] = added;
+        collect();
+        var out = packed(state.ov, d.base);
         b.disabled = true;
-        A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: ov }).then(function (r) { state.data = r; state.editing = false; A.toast(Object.keys(ov).length ? 'Saved. Every format now uses your words.' : 'No changes.'); draw(); }).catch(function (e2) { b.disabled = false; A.fail(e2); });
+        A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: out }).then(function (r) {
+          state.data = r; var n2 = countChanges(r.edits);
+          A.toast(n2 ? 'Saved. Every format now uses this version.' : 'Saved \u2014 this is the original document.');
+          startEditing();
+        }).catch(function (e2) { b.disabled = false; A.fail(e2); });
       }
     });
+    // closing with unsaved changes asks first (\xD7 and Escape)
+    $('.mh button', m.el).onclick = function () { if (typedDirty() && !confirm('Close without saving your changes?')) return; m.close(null); };
+    function onEsc(ev) {
+      if (!document.body.contains(box)) { document.removeEventListener('keydown', onEsc, true); return; }
+      if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'S') && state.editing) { ev.preventDefault(); var sv = $('[data-v=save]', box); if (sv && !sv.disabled) sv.click(); return; }
+      if (ev.key === 'Escape' && typedDirty()) { ev.stopImmediatePropagation(); ev.preventDefault(); if (confirm('Close without saving your changes?')) m.close(null); }
+    }
+    document.addEventListener('keydown', onEsc, true);
     load();
     return m;
   };
+
+  // Every PDF button of a document (for team members) opens the studio; the plain PDF is one click away in it.
+  (function () {
+    var DOCS = {
+      'docs.pdf': function (a) { return { kind: a.kind, id: a.id }; },
+      'invoices.pdf': function (a) { return { kind: 'invoice', id: a.id }; },
+      'reports.receiptPdf': function (a) { return { kind: 'receipt', id: a.payment_id }; },
+      'reports.voucherPdf': function (a) { return { kind: 'voucher', id: a.expense_id }; },
+      'reports.statementPdf': function (a) { return { kind: 'statement', id: a.client_id }; }
+    };
+    var rpc0 = A.rpc;
+    A.rpc = function (method, args, o) {
+      var p = rpc0.apply(this, arguments);
+      if (!DOCS[method] || !(A.can && A.can('viewer'))) return p;
+      return p.then(function (f) { if (f && typeof f === 'object' && f.base64) { var x = DOCS[method](args || {}); if (x.id) Object.defineProperty(f, '_doc', { value: x, enumerable: false }); } return f; });
+    };
+    var dl0 = A.download;
+    A.download = function (file, o) {
+      if (file && file._doc && !(o && o.direct) && localStorage.getItem('el_pdf_direct') !== '1') return A.docView(file._doc.kind, file._doc.id);
+      return dl0.apply(this, arguments);
+    };
+  })();
 
   // ------------------------------------------------------------------ buttons on the pages
   (function () {
@@ -18118,7 +18366,7 @@ var App = (function () {
         var pdfBtn = v.querySelector('[data-x=pdf]'); if (!pdfBtn || v.querySelector('[data-dv]')) return;
         A.rpc('invoices.get', { id: ctx.arg }).then(function (inv) {
           var kind = inv.kind;
-          var b1 = el('<button class="btn" type="button" data-dv>\u{1F441} View &amp; edit</button>'), b2 = el('<button class="btn" type="button">\u2B07 All formats\u2026</button>');
+          var b1 = el('<button class="btn primary" type="button" data-dv>\u270E View &amp; edit</button>'), b2 = el('<button class="btn" type="button">\u2B07 All formats\u2026</button>');
           b1.onclick = function () { A.docView(kind, inv.id); };
           b2.onclick = function () { A.docMenu(kind, inv.id); };
           pdfBtn.parentNode.insertBefore(b2, pdfBtn.nextSibling); pdfBtn.parentNode.insertBefore(b1, pdfBtn.nextSibling);
@@ -20377,13 +20625,21 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
  * Pure string building \u2014 no DOM \u2014 so the server can run it too (Documents loads this file like pdfkit).
  *
  *   DocHtml.render(model, {editable, fontsCss, standalone, title})  -> HTML (a whole page when standalone)
- *   DocHtml.applyOverrides(model, overrides)                         -> model with the saved edits applied
- *   DocHtml.editableKeys(model)                                      -> the keys that can be edited
+ *   DocHtml.applyOverrides(model, overrides, {annotate})             -> model with the saved edits applied
+ *   DocHtml.editableKeys(model) / hideableKeys(model)                -> what may be changed / removed
+ *
+ * Overrides (saved per document, used by every format):
+ *   "<path>": "text"            a text changed (title, subtitle, a line, a paragraph, a clause, a box, the note, \u2026)
+ *   "-hide": [keys]             parts removed (a section, a paragraph, a clause, a list, a box, a signature, the note\u2026)
+ *   "+para": {"sections.3": []} paragraphs added at the end of a section
+ *   "+sections": [{heading, text}]   new sections;  "~sections": ["s0","n0","s1",\u2026] the order of all sections
+ *   "theme.style|primary|accent": the design of this one document
+ * With {annotate:true} (the editor) nothing is removed: hidden parts are only marked, so they can come back.
  */
 var DocHtml = (function () {
   var DEF = { primary: '#1C2A5A', accent: '#C9A13B', tint: '#F6EDD2', soft: '#EEF2F8', ink: '#1C2A5A', muted: '#5B6478', text: '#414B66' };
   var TITLES = { invoice: 'INVOICE', receipt: 'PAYMENT RECEIPT', quotation: 'QUOTATION', agreement: 'SERVICE AGREEMENT', proposal: 'PROPOSAL & AGREEMENT', voucher: 'EXPENSE VOUCHER', salary: 'SALARY SLIP', statement: 'STATEMENT OF ACCOUNT' };
-  var LISTS = /(^|\\.)(lines|bullets|ticks|text)$/; // edited as one block, one line each
+  var LISTS = /^(parties\\.\\d+\\.lines|boxes\\.\\d+\\.(text|ticks)|sections\\.\\d+\\.bullets)$/; // edited as one block, one line each
   function has(v) { return v !== undefined && v !== null && String(v).trim() !== ''; }
   function arr(v) { return Array.isArray(v) ? v : []; }
   function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -20403,16 +20659,141 @@ var DocHtml = (function () {
     o[last] = LISTS.test(path) ? String(val).split('\\n').map(function (x) { return x.trim(); }).filter(Boolean) : String(val);
     return true;
   }
-  function applyOverrides(model, ov) {
-    if (!ov || typeof ov !== 'object') return model;
-    var m = JSON.parse(JSON.stringify(model));
-    Object.keys(ov).forEach(function (k) { if (k.charAt(0) !== '+' && /^[a-zA-Z]+(\\.[a-zA-Z0-9]+){0,4}$/.test(k)) setPath(m, k, ov[k]); });
-    arr(ov['+sections']).forEach(function (s) {
-      if (!s || (!has(s.heading) && !has(s.text))) return;
-      m.sections = arr(m.sections).concat([{ heading: String(s.heading || ''), paragraphs: String(s.text || '').split(/\\n\\s*\\n/).map(function (x) { return x.trim(); }).filter(Boolean), _added: true }]);
+  var TOP_HIDE = ['subtitle', 'note', 'footer', 'qr', 'watermark', 'logoWatermark', 'stamp'];
+  // ------------------------------------------------------------- fingerprints
+  // Every saved change remembers a short fingerprint of what it changed. If the record changes later (a line is
+  // removed, a payment box appears and the boxes move), the fingerprint no longer matches and that change is set
+  // aside, so it can never land on the wrong line or box.
+  function hash(t) { var h = 5381, s2 = String(t === undefined || t === null ? '' : t); for (var i = 0; i < s2.length; i++) h = ((h << 5) + h + s2.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+  function at(o, path) {
+    var p = path.split('.');
+    for (var i = 0; i < p.length; i++) { if (o === null || o === undefined) return undefined; o = o[/^\\d+$/.test(p[i]) ? +p[i] : p[i]]; }
+    return o;
+  }
+  function fp(m, key) {
+    var mm;
+    if ((mm = /^sections\\.(\\d+)(\\.(heading|bullets|rows|table))?$/.exec(key))) {
+      var x = arr(m.sections)[+mm[1]];
+      if (!x) return 'x';
+      var sig = x.heading || arr(x.paragraphs)[0] || (arr(x.bullets).length ? 'b:' + x.bullets[0] : '') || (arr(x.clauses).length ? 'c:' + (x.clauses[0] && x.clauses[0].title) : '') ||
+        (x.table ? 't:' + arr(x.table.columns).map(function (c) { return c && c.label; }).join('/') : '') || (arr(x.rows).length ? 'r:' + (x.rows[0] && x.rows[0][0]) : '');
+      return hash(sig + '|' + (mm[3] || ''));
+    }
+    if ((mm = /^sections\\.(\\d+)\\.clauses\\.(\\d+)$/.exec(key))) { var c = at(m, key); return c ? hash((c.number || '') + (c.title || '')) : 'x'; }
+    if ((mm = /^(boxes|parties|signatures|meta)\\.(\\d+)$/.exec(key))) { var b = arr(m[mm[1]])[+mm[2]]; return b ? hash(b.title || b.label || b.name || '') : 'x'; }
+    var v = at(m, key);
+    if (v === undefined) return 'x';
+    if (key === 'title' && !has(v)) v = TITLES[m.kind] || '';
+    return hash(Array.isArray(v) ? v.join('\\n') : (v && typeof v === 'object' ? JSON.stringify(v) : v));
+  }
+  /** The fingerprints of every change in ov, taken on the original model (the server keeps them with the edits). */
+  function fingerprints(m, ov) {
+    var out = {};
+    Object.keys(ov || {}).forEach(function (k) {
+      if (k.charAt(0) === '+' || k.charAt(0) === '-' || k.charAt(0) === '~' || k.charAt(0) === '@' || /^theme\\./.test(k)) return;
+      out[k] = fp(m, k);
     });
+    arr(ov && ov['-hide']).forEach(function (k) { if (TOP_HIDE.indexOf(k) < 0) out[k] = fp(m, k); });
+    Object.keys((ov && ov['+para']) || {}).forEach(function (k) { out[k] = fp(m, k); });
+    arr(ov && ov['~sections']).forEach(function (id) { if (/^s\\d+$/.test(id)) out['sections.' + id.slice(1)] = fp(m, 'sections.' + id.slice(1)); });
+    return out;
+  }
+  /** Where did this part go? The one place (same kind, other position) whose fingerprint matches, or null. */
+  function relocate(m, key, want) {
+    var parts = key.split('.'), nums = [];
+    parts.forEach(function (p, i) { if (/^\\d+$/.test(p)) nums.push(i); });
+    if (!nums.length) return null;
+    var found = [];
+    (function walk(n, pp) {
+      if (n === nums.length) { var k2 = pp.join('.'); if (k2 !== key && fp(m, k2) === want) found.push(k2); return; }
+      var list = at(m, pp.slice(0, nums[n]).join('.'));
+      for (var j = 0; Array.isArray(list) && j < list.length && found.length < 2; j++) { var q = pp.slice(); q[nums[n]] = String(j); walk(n + 1, q); }
+    })(0, parts.slice());
+    return found.length === 1 ? found[0] : null;
+  }
+  /** The saved changes that still fit the document as it is now: a moved part takes its change along; a part that is gone takes it away. */
+  function prune(m, ov) {
+    if (!ov || typeof ov !== 'object' || !ov['@fp']) return ov;
+    var F = ov['@fp'], F2 = {};
+    var where = function (k) {
+      if (F[k] === undefined) return k;
+      if (F[k] === fp(m, k)) { F2[k] = F[k]; return k; }
+      var r = relocate(m, k, F[k]); if (r) F2[r] = F[k];
+      return r;
+    };
+    var out = {};
+    Object.keys(ov).forEach(function (k) {
+      if (k === '@fp') return;
+      if (k === '-hide') { var hh = arr(ov[k]).map(where).filter(Boolean); if (hh.length) out[k] = hh; return; }
+      if (k === '+para') { var pp = {}; Object.keys(ov[k] || {}).forEach(function (q) { var w = where(q); if (w) pp[w] = ov[k][q]; }); if (Object.keys(pp).length) out[k] = pp; return; }
+      if (k === '~sections') { var ids = arr(ov[k]).map(function (id) { if (!/^s\\d+$/.test(id)) return id; var w = where('sections.' + id.slice(1)); return w ? 's' + w.split('.')[1] : null; }).filter(Boolean); if (ids.length) out[k] = ids; return; }
+      if (k.charAt(0) === '+' || /^theme\\./.test(k)) { out[k] = ov[k]; return; }
+      var w2 = where(k); if (w2) out[w2] = ov[k];
+    });
+    out['@fp'] = F2;
+    return out;
+  }
+  function paras(t) { return String(t || '').split(/\\n\\s*\\n/).map(function (x) { return x.trim(); }).filter(Boolean); }
+  function applyOverrides(model, ov, opts) {
+    if (!ov || typeof ov !== 'object') return model;
+    var annotate = !!(opts && opts.annotate);
+    var m = JSON.parse(JSON.stringify(model));
+    ov = prune(m, ov);
+    // 1. texts (always on the original places)
+    Object.keys(ov).forEach(function (k) { if (/^[a-zA-Z]+(\\.[a-zA-Z0-9]+){0,4}$/.test(k) && !k.split('.').some(function (q) { return q in Object.prototype; })) setPath(m, k, ov[k]); });
+    // 2. every section gets an id and every paragraph its key, so edits keep their place after moving or removing
+    var secs = arr(m.sections).map(function (x, i) {
+      if (!x) return null;
+      x._id = 's' + i; x._pk = arr(x.paragraphs).map(function (p, j) { return 'sections.' + i + '.paragraphs.' + j; });
+      return x;
+    });
+    var plus = ov['+para'] && typeof ov['+para'] === 'object' ? ov['+para'] : {};
+    Object.keys(plus).forEach(function (k) {
+      var mm = /^sections\\.(\\d+)$/.exec(k), x = mm && secs[+mm[1]];
+      if (!x) return;
+      arr(plus[k]).forEach(function (t, n) { if (!has(t) && !annotate) return; x.paragraphs = arr(x.paragraphs).concat([String(t || '')]); x._pk.push('+para.' + k + '.' + n); });
+    });
+    var added = [];
+    arr(ov['+sections']).forEach(function (n, i) {
+      if (!n || (!annotate && !has(n.heading) && !has(n.text))) return;
+      added.push({ heading: String(n.heading || ''), paragraphs: paras(n.text), _id: 'n' + i, _n: i, _added: true });
+    });
+    // 3. order: the saved order first, then anything not in it (new sections at the end)
+    var all = secs.filter(Boolean).concat(added), byId = {};
+    all.forEach(function (x) { byId[x._id] = x; });
+    var order = arr(ov['~sections']).filter(function (id, i, a) { return byId[id] && a.indexOf(id) === i; });
+    all.forEach(function (x) { if (order.indexOf(x._id) < 0) order.push(x._id); });
+    m.sections = order.map(function (id) { return byId[id]; });
+    // 4. removed parts
+    var H = {}; arr(ov['-hide']).forEach(function (k) { H[k] = true; });
+    if (annotate) m._hide = H;
+    else {
+      TOP_HIDE.forEach(function (k) { if (!H[k]) return; if (k === 'footer') m.noFooter = true; else if (k === 'qr' || k === 'logoWatermark' || k === 'stamp') delete m[k]; else m[k] = ''; });
+      m.sections = m.sections.filter(function (x) { return !(x._id.charAt(0) === 's' && H['sections.' + x._id.slice(1)]); }).map(function (x) {
+        if (x._id.charAt(0) !== 's') return x;
+        var b = 'sections.' + x._id.slice(1);
+        var keep = arr(x.paragraphs).map(function (p, j) { return { p: p, k: x._pk[j] }; }).filter(function (o) { return !H[o.k]; });
+        x.paragraphs = keep.map(function (o) { return o.p; }); x._pk = keep.map(function (o) { return o.k; });
+        if (x.clauses) x.clauses = x.clauses.map(function (c, j) { return H[b + '.clauses.' + j] ? null : c; }).filter(Boolean);
+        ['bullets', 'rows', 'table', 'heading'].forEach(function (f) { if (H[b + '.' + f]) delete x[f]; });
+        return x;
+      });
+      ['boxes', 'signatures', 'parties', 'meta'].forEach(function (f) { if (Array.isArray(m[f])) m[f] = m[f].map(function (v, i) { return H[f + '.' + i] ? null : v; }).filter(Boolean); });
+    }
     m._edited = true;
     return m;
+  }
+  /** What may be removed: whole sections and their parts, boxes, signatures, parties, info cells, and the small parts. */
+  function hideableKeys(m) {
+    var out = TOP_HIDE.slice();
+    arr(m.sections).forEach(function (x, i) {
+      if (!x) return;
+      var b = 'sections.' + i; out.push(b, b + '.heading', b + '.bullets', b + '.rows', b + '.table');
+      arr(x.paragraphs).forEach(function (p, j) { out.push(b + '.paragraphs.' + j); });
+      arr(x.clauses).forEach(function (c, j) { out.push(b + '.clauses.' + j); });
+    });
+    ['boxes', 'signatures', 'parties', 'meta'].forEach(function (f) { arr(m[f]).forEach(function (v, i) { out.push(f + '.' + i); }); });
+    return out;
   }
 
   // ------------------------------------------------------------- page
@@ -20449,6 +20830,12 @@ var DocHtml = (function () {
       '.sig .ln{border-top:1.3px solid ' + C.primary + ';margin-top:30px;padding-top:4px;font-weight:700;color:' + C.ink + '}.note{text-align:center;font-size:11px;color:' + C.muted + ';margin:14px 0}',
       '.foot{position:relative;z-index:1;display:flex;justify-content:space-between;background:' + C.primary + ';color:#fff;font-size:10.5px;padding:9px 34px}.foot.light{background:#fff;color:' + C.muted + ';border-top:1px solid #e3e8ef}',
       '.online{font-size:11.5px;color:' + C.muted + ';margin-top:10px}.online a{color:' + C.primary + '}',
+      '.blk{position:relative}.blk>.ctl{position:absolute;right:-6px;top:-14px;display:none;gap:3px;z-index:6;font:600 11px Poppins,sans-serif}.blk:hover>.ctl,.blk:focus-within>.ctl{display:flex}',
+      '.ctl button{border:1px solid #cfd8e3;background:#fff;color:#1c2a5a;border-radius:7px;padding:2px 7px;cursor:pointer;font:inherit;box-shadow:0 2px 6px rgba(0,0,0,.08)}.ctl button:hover{background:#1c2a5a;color:#fff}.ctl button.x:hover{background:#b42318;border-color:#b42318}',
+      '.blk.hid>*:not(.ctl){opacity:.28;text-decoration:line-through}.blk.hid{background:repeating-linear-gradient(135deg,transparent 0 8px,rgba(180,35,24,.05) 8px 16px);border-radius:4px}.blk.hid>.ctl{display:flex}',
+      '.addbar{display:flex;gap:6px;justify-content:center;margin:2px 0 8px;opacity:.0;transition:opacity .15s}.blk:hover+.addbar,.addbar:hover,.addbar.show{opacity:1}.addbar button{border:1px dashed #9fb3c8;background:#f7fafc;color:#1f6f9c;border-radius:8px;padding:3px 10px;font:600 11.5px Poppins,sans-serif;cursor:pointer}',
+      '.sec.new{border-left:3px solid #1f6f9c;padding-left:10px}',
+      '[contenteditable=true]{min-height:1.3em}.newtext{min-height:3em!important;font-size:13px;line-height:1.6}[contenteditable=true]:empty:before{content:"Write here\u2026";color:#9aa6b5}',
       '[contenteditable=true]{outline:1px dashed rgba(31,111,156,.45);outline-offset:2px;border-radius:3px;cursor:text}[contenteditable=true]:hover{background:rgba(255,236,170,.35)}[contenteditable=true]:focus{outline:2px solid #1f6f9c;background:#fffbe8}',
       '@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none}@page{size:A4;margin:0}}',
       '@media (max-width:640px){.band{flex-direction:column;align-items:flex-start}.co{text-align:left}.body{padding:16px}.meta{grid-template-columns:1fr 1fr}}'
@@ -20461,28 +20848,42 @@ var DocHtml = (function () {
     var C = { primary: hex(t.primary, DEF.primary), accent: hex(t.accent, DEF.accent), tint: hex(t.tint, DEF.tint), soft: hex(t.soft, DEF.soft), ink: hex(t.ink || t.primary, DEF.ink), muted: hex(t.muted, DEF.muted), text: hex(t.text, DEF.text) };
     var light = t.style === 'minimal';
     var ed = !!o.editable;
-    var E = function (key, inner, tag, cls) { tag = tag || 'span'; return '<' + tag + (cls ? ' class="' + cls + '"' : '') + (ed ? ' data-k="' + esc(key) + '" contenteditable="true"' + (LISTS.test(key) ? ' data-list="1"' : '') : '') + '>' + inner + '</' + tag + '>'; };
+    var HID = m._hide || {};
+    /** A part that can be removed (and in the editor: brought back) \u2014 wrapped with its little buttons. */
+    var B = function (key, inner, extra) {
+      if (!ed) return inner;
+      var hid = !!HID[key], isNew = /^\\+/.test(key);
+      return '<div class="blk' + (hid ? ' hid' : '') + '" data-b="' + esc(key) + '"><span class="ctl" contenteditable="false">' + (extra || '') +
+        (hid ? '<button type="button" data-act="show" title="Bring it back">\u21BA Show</button>' : '<button type="button" class="x" data-act="' + (isNew ? 'drop' : 'hide') + '" title="Remove from the document">\u2715</button>') + '</span>' + inner + '</div>';
+    };
+    var MONEY = /(Tk\\.?|\u09F3|BDT|USD|\\$)\\s?[0-9][0-9,]*/;
+    var locked = function (key, inner) { return /^meta\\./.test(key) || /^boxes\\.\\d+\\.rows\\.\\d+\\.1$/.test(key) || (/^boxes\\.\\d+\\.(text|ticks)$/.test(key) && MONEY.test(inner)); };
+    var E = function (key, inner, tag, cls) { tag = tag || 'span'; var e2 = ed && !locked(key, inner); return '<' + tag + (cls ? ' class="' + cls + '"' : '') + (e2 ? ' data-k="' + esc(key) + '" contenteditable="true"' + (LISTS.test(key) && key.charAt(0) !== '+' ? ' data-list="1"' : '') : '') + '>' + inner + '</' + tag + '>'; };
     var lines = function (key, list) { return E(key, arr(list).map(function (x) { return '<div>' + esc(x) + '</div>'; }).join('') || (ed ? '<div></div>' : ''), 'div'); };
     var co = m.company || {};
     var h = [];
     h.push('<div class="page">');
-    if (m.logoWatermark && /^data:image\\//.test(m.logoWatermark.src || '')) h.push('<img class="wm" alt="" style="opacity:' + Math.max(0.02, Math.min(0.2, +m.logoWatermark.opacity || 0.06)) + '" src="' + esc(m.logoWatermark.src) + '">');
-    if (has(m.watermark)) h.push('<div class="wmt" style="color:' + (/CANCEL|VOID|OVERDUE/.test(m.watermark) ? 'rgba(180,35,24,.08)' : 'rgba(28,42,90,.07)') + '">' + esc(m.watermark) + '</div>');
+    if (m.logoWatermark && !HID.logoWatermark && /^data:image\\//.test(m.logoWatermark.src || '')) h.push('<img class="wm" alt="" style="opacity:' + Math.max(0.02, Math.min(0.2, +m.logoWatermark.opacity || 0.06)) + '" src="' + esc(m.logoWatermark.src) + '">');
+    if (ed && (has(m.watermark) || (m.logoWatermark && m.logoWatermark.src) || (m.stamp && has(m.stamp.text)))) h.push('<div style="position:relative;z-index:7;display:flex;gap:6px;justify-content:flex-end;padding:6px 10px;background:#f7fafc;border-bottom:1px solid #e3e8ef;font:600 11px Poppins,sans-serif;color:#5b6478">' +
+      (has(m.watermark) ? (HID.watermark ? '<button type="button" data-act="show" data-key="watermark">\u21BA Show the \u201C' + esc(m.watermark) + '\u201D mark</button>' : '<button type="button" data-act="hide" data-key="watermark">\u2715 Remove the \u201C' + esc(m.watermark) + '\u201D mark</button>') : '') +
+      (m.logoWatermark && m.logoWatermark.src ? (HID.logoWatermark ? '<button type="button" data-act="show" data-key="logoWatermark">\u21BA Show the faint logo</button>' : '<button type="button" data-act="hide" data-key="logoWatermark">\u2715 Remove the faint logo</button>') : '') +
+      (m.stamp && has(m.stamp.text) ? (HID.stamp ? '<button type="button" data-act="show" data-key="stamp">\u21BA Show the stamp</button>' : '<button type="button" data-act="hide" data-key="stamp">\u2715 Remove the stamp</button>') : '') + '</div>');
+    if (has(m.watermark) && !HID.watermark) h.push('<div class="wmt" style="color:' + (/CANCEL|VOID|OVERDUE/.test(m.watermark) ? 'rgba(180,35,24,.08)' : 'rgba(28,42,90,.07)') + '">' + esc(m.watermark) + '</div>');
     // header band
-    h.push('<div class="band' + (light ? ' light' : '') + '"><div>' + E('title', esc(has(m.title) ? m.title : TITLES[m.kind] || 'DOCUMENT'), 'h1') + (has(m.subtitle) || ed ? E('subtitle', esc(m.subtitle || ''), 'div', 'sub') : '') + '</div>');
+    h.push('<div class="band' + (light ? ' light' : '') + '"><div>' + E('title', esc(has(m.title) ? m.title : TITLES[m.kind] || 'DOCUMENT'), 'h1') + (has(m.subtitle) || ed ? B('subtitle', E('subtitle', esc(m.subtitle || ''), 'div', 'sub')) : '') + '</div>');
     h.push('<div class="co">' + (co.logo && /^data:image\\//.test(co.logo) ? '<img alt="" src="' + esc(co.logo) + '">' : '') + '<div><b>' + esc(co.name) + '</b>' + [co.website, co.email, co.phone].filter(has).map(function (x) { return '<small>' + esc(x) + '</small>'; }).join('') + '</div></div></div>');
     h.push('<div class="body">');
     var meta = arr(m.meta).filter(function (c) { return c && (has(c.label) || has(c.value)); }).slice(0, 6);
-    if (meta.length) h.push('<div class="meta" style="--n:' + meta.length + '">' + meta.map(function (c, i) { return '<div class="' + (c.highlight ? 'hl' : '') + '"><small>' + esc(c.label) + '</small>' + E('meta.' + i + '.value', esc(c.value), 'b', c.tone ? 't-' + c.tone : '') + '</div>'; }).join('') + '</div>');
+    if (meta.length) h.push('<div class="meta" style="--n:' + meta.length + '">' + meta.map(function (c, i) { return '<div class="' + (c.highlight ? 'hl' : '') + '">' + B('meta.' + i, '<small>' + esc(c.label) + '</small>' + E('meta.' + i + '.value', esc(c.value), 'b', c.tone ? 't-' + c.tone : '')) + '</div>'; }).join('') + '</div>');
     var parties = arr(m.parties).filter(Boolean);
-    if (parties.length) h.push('<div class="parties">' + parties.map(function (p, i) { return '<div class="party"><small>' + esc(p.label) + '</small>' + E('parties.' + i + '.name', esc(p.name), 'b') + lines('parties.' + i + '.lines', p.lines) + '</div>'; }).join('') + '</div>');
+    if (parties.length) h.push('<div class="parties">' + parties.map(function (p, i) { return B('parties.' + i, '<div class="party"><small>' + esc(p.label) + '</small>' + E('parties.' + i + '.name', esc(p.name), 'b') + lines('parties.' + i + '.lines', p.lines) + '</div>'); }).join('') + '</div>');
     var parts = { table: tableHtml, totals: totalsHtml, boxes: boxesHtml, sections: sectionsHtml, signatures: sigsHtml, note: noteHtml };
     var order = arr(m.order).length ? m.order : m.kind === 'proposal' ? ['sections', 'boxes', 'signatures', 'note'] : m.kind === 'agreement' ? ['sections', 'table', 'totals', 'boxes', 'signatures', 'note'] : ['table', 'totals', 'boxes', 'sections', 'signatures', 'note'];
     order.forEach(function (p) { if (parts[p]) h.push(parts[p]()); });
-    if (m.qr && has(m.qr.text)) h.push('<div class="online">' + esc(m.qr.caption || 'View online') + ': <a href="' + esc(m.qr.text) + '">' + esc(m.qr.text) + '</a></div>');
+    if (m.qr && has(m.qr.text)) h.push(B('qr', '<div class="online">' + esc(m.qr.caption || 'View online') + ': <a href="' + esc(m.qr.text) + '">' + esc(m.qr.text) + '</a></div>'));
     h.push('</div>');
-    var foot = has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  ');
-    h.push('<div class="foot' + (light ? ' light' : '') + '">' + E('footer', esc(foot)) + '<span>' + esc(m._edited ? '' : '') + '</span></div></div>');
+    var foot = m.noFooter ? '' : has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  ');
+    h.push('<div class="foot' + (light ? ' light' : '') + '">' + (ed ? B('footer', E('footer', esc(foot))) : esc(foot)) + '<span></span></div></div>');
 
     function tableHtml() {
       var tb = m.table; if (!tb || !arr(tb.columns).length) return '';
@@ -20501,46 +20902,62 @@ var DocHtml = (function () {
       if (rows.length) out += '<div class="totals">' + rows.map(function (r) { return '<div class="' + (r.strong ? 's' : '') + '"><span>' + esc(r.label) + '</span><b>' + esc(r.value) + '</b></div>'; }).join('') + '</div>';
       if (m.totalBar && (has(m.totalBar.label) || has(m.totalBar.value))) out += '<div class="bar">' + E('totalBar.label', esc(m.totalBar.label)) + '<b>' + esc(m.totalBar.value) + '</b></div>';
       arr(m.afterBars).filter(Boolean).forEach(function (r) { out += '<div class="ab ' + (r.tone === 'red' ? 'red' : 'green') + '"><span>' + esc(r.label) + '</span><span>' + esc(r.value) + '</span></div>'; });
-      if (m.stamp && has(m.stamp.text)) out += '<div class="stamp">' + esc(m.stamp.text) + (has(m.stamp.sub) ? ' <small style="font-size:11px">' + esc(m.stamp.sub) + '</small>' : '') + '</div>';
+      if (m.stamp && has(m.stamp.text) && !HID.stamp) out += '<div class="stamp">' + esc(m.stamp.text) + (has(m.stamp.sub) ? ' <small style="font-size:11px">' + esc(m.stamp.sub) + '</small>' : '') + '</div>';
       return out;
     }
     function boxesHtml() {
       var bx = arr(m.boxes).filter(Boolean);
       if (!bx.length) return '';
       return '<div class="boxes">' + bx.map(function (b, i) {
-        return '<div class="box ' + esc(b.tone || 'soft') + '">' + (has(b.title) ? E('boxes.' + i + '.title', esc(b.title), 'h4') : '') +
+        return B('boxes.' + i, '<div class="box ' + esc(b.tone || 'soft') + '">' + (has(b.title) ? E('boxes.' + i + '.title', esc(b.title), 'h4') : '') +
           arr(b.rows).map(function (r, j) { return '<div>' + (has(r[0]) ? '<b>' + esc(r[0]) + ':</b> ' : '') + E('boxes.' + i + '.rows.' + j + '.1', esc(r[1])) + '</div>'; }).join('') +
           (arr(b.ticks).length ? E('boxes.' + i + '.ticks', '<ul>' + b.ticks.map(function (x) { return '<li>' + esc(String(x).replace(/^[\\s\\u2713\\u2714]+/, '')) + '</li>'; }).join('') + '</ul>', 'div') : '') +
-          (arr(b.text).length ? lines('boxes.' + i + '.text', b.text) : '') + (has(b.closing) ? E('boxes.' + i + '.closing', esc(b.closing), 'div', 'cl') : '') + '</div>';
+          (arr(b.text).length ? lines('boxes.' + i + '.text', b.text) : '') + (has(b.closing) ? E('boxes.' + i + '.closing', esc(b.closing), 'div', 'cl') : '') + '</div>');
       }).join('') + '</div>';
     }
     function sectionsHtml() {
-      return arr(m.sections).filter(Boolean).map(function (s, i) {
-        var o2 = '<div class="sec">' + (has(s.heading) ? E('sections.' + i + '.heading', esc(s.heading), 'h3') : '');
-        arr(s.paragraphs).forEach(function (p, j) { o2 += E('sections.' + i + '.paragraphs.' + j, esc(p), 'p'); });
-        arr(s.clauses).forEach(function (c, j) { if (c) o2 += '<div class="cla"><b>' + esc(c.number || (j + 1) + '.') + ' ' + E('sections.' + i + '.clauses.' + j + '.title', esc(c.title || '')) + '</b> \u2014 ' + E('sections.' + i + '.clauses.' + j + '.text', esc(c.text || '')) + '</div>'; });
-        if (arr(s.bullets).length) o2 += E('sections.' + i + '.bullets', '<ul>' + s.bullets.map(function (b) { return '<li>' + esc(String(b).replace(/^[\\s\\u2713\\u2714\\u2022-]+/, '')) + '</li>'; }).join('') + '</ul>', 'div');
-        if (arr(s.rows).length) o2 += '<table>' + s.rows.map(function (r) { return '<tr><td style="width:38%;font-weight:700">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>';
-        if (s.table && arr(s.table.columns).length) {
-          var cols = s.table.columns, hi = typeof s.table.highlight === 'number' ? s.table.highlight : -1;
-          o2 += '<table style="margin-top:8px"><thead><tr>' + cols.map(function (c, ci) { return '<th class="' + (ci === hi ? 'hi ' : '') + (c.align === 'center' ? 'c' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
-            arr(s.table.rows).map(function (r) {
-              if (r._group) return '<tr><td class="g" colspan="' + cols.length + '">' + esc(String(r._group).toUpperCase()) + '</td></tr>';
-              return '<tr>' + cols.map(function (c, ci) { var v = r[c.key] === undefined ? '' : String(r[c.key]); return '<td class="' + (ci === hi ? 'hi ' : '') + (ci ? 'c' : '') + '">' + (/^\\s*[\\u2713\\u2714]\\s*$/.test(v) ? '<span class="tick">\u2713</span>' : esc(v)) + '</td>'; }).join('') + '</tr>';
-            }).join('') + '</tbody></table>';
+      var list = arr(m.sections).filter(Boolean);
+      var addBar = function (id) { return ed ? '<div class="addbar' + (list.length ? '' : ' show') + '" contenteditable="false"><button type="button" data-act="addsec" data-after="' + esc(id) + '">\uFF0B New section here</button></div>' : ''; };
+      var out = ed ? addBar('') : '';
+      list.forEach(function (x, pos) {
+        var i = x._id && x._id.charAt(0) === 's' ? +x._id.slice(1) : -1;
+        var isNew = !!x._added, b = isNew ? '+sections.' + x._n : 'sections.' + (i >= 0 ? i : pos);
+        var o2 = '';
+        if (isNew) {
+          o2 += E(b + '.heading', esc(x.heading || ''), 'h3') + E(b + '.text', arr(x.paragraphs).map(function (p) { return '<p>' + esc(p) + '</p>'; }).join(''), 'div', 'newtext');
+        } else {
+          if (has(x.heading)) o2 += E(b + '.heading', esc(x.heading), 'h3');
+          arr(x.paragraphs).forEach(function (p, j) {
+            var k = x._pk ? x._pk[j] : b + '.paragraphs.' + j;
+            o2 += /^\\+/.test(k) ? B(k, E(k, esc(p), 'p')) : B(k, E(k, esc(p), 'p'));
+          });
+          arr(x.clauses).forEach(function (c, j) { if (c) o2 += B(b + '.clauses.' + j, '<div class="cla"><b>' + esc(c.number || (j + 1) + '.') + ' ' + E(b + '.clauses.' + j + '.title', esc(c.title || '')) + '</b> \u2014 ' + E(b + '.clauses.' + j + '.text', esc(c.text || '')) + '</div>'); });
+          if (arr(x.bullets).length) o2 += B(b + '.bullets', E(b + '.bullets', '<ul>' + x.bullets.map(function (t) { return '<li>' + esc(String(t).replace(/^[\\s\\u2713\\u2714\\u2022-]+/, '')) + '</li>'; }).join('') + '</ul>', 'div'));
+          if (arr(x.rows).length) o2 += B(b + '.rows', '<table>' + x.rows.map(function (r) { return '<tr><td style="width:38%;font-weight:700">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>');
+          if (x.table && arr(x.table.columns).length) {
+            var cols = x.table.columns, hi = typeof x.table.highlight === 'number' ? x.table.highlight : -1;
+            o2 += B(b + '.table', '<table style="margin-top:8px"><thead><tr>' + cols.map(function (c, ci) { return '<th class="' + (ci === hi ? 'hi ' : '') + (c.align === 'center' ? 'c' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+              arr(x.table.rows).map(function (r) {
+                if (r._group) return '<tr><td class="g" colspan="' + cols.length + '">' + esc(String(r._group).toUpperCase()) + '</td></tr>';
+                return '<tr>' + cols.map(function (c, ci) { var v = r[c.key] === undefined ? '' : String(r[c.key]); return '<td class="' + (ci === hi ? 'hi ' : '') + (ci ? 'c' : '') + '">' + (/^\\s*[\\u2713\\u2714]\\s*$/.test(v) ? '<span class="tick">\u2713</span>' : esc(v)) + '</td>'; }).join('') + '</tr>';
+              }).join('') + '</tbody></table>');
+          }
         }
-        return o2 + '</div>';
-      }).join('');
+        var tools = ed ? '<button type="button" data-act="up" title="Move up">\u2191</button><button type="button" data-act="down" title="Move down">\u2193</button>' + (isNew ? '' : '<button type="button" data-act="addp" title="Add a paragraph at the end of this section">\uFF0B Paragraph</button>') : '';
+        var secHtml = '<div class="sec' + (isNew ? ' new' : '') + '"' + (ed ? ' data-sec="' + esc(x._id || ('s' + pos)) + '"' : '') + '>' + o2 + '</div>';
+        out += ed ? B(b, secHtml, tools) + addBar(x._id || ('s' + pos)) : secHtml;
+      });
+      return out;
     }
     function sigsHtml() {
       var sg = arr(m.signatures).filter(Boolean);
       if (!sg.length) return '';
       return '<div class="sigs">' + sg.map(function (s, i) {
         var mark = s.image && /^data:image\\//.test(s.image) ? '<img alt="" src="' + esc(s.image) + '">' : s.typed && has(s.typed.text) ? '<div class="ty">' + esc(s.typed.text) + '</div>' : '';
-        return '<div class="sig"><small>' + esc(s.label) + '</small>' + mark + '<div class="ln">' + E('signatures.' + i + '.name', esc(s.name || '')) + '</div><div>' + E('signatures.' + i + '.title', esc(s.title || '')) + '</div>' + (has(s.date) ? '<div>' + esc(s.date) + '</div>' : '') + '</div>';
+        return B('signatures.' + i, '<div class="sig"><small>' + esc(s.label) + '</small>' + mark + '<div class="ln">' + E('signatures.' + i + '.name', esc(s.name || '')) + '</div><div>' + E('signatures.' + i + '.title', esc(s.title || '')) + '</div>' + (has(s.date) ? '<div>' + esc(s.date) + '</div>' : '') + '</div>');
       }).join('') + '</div>';
     }
-    function noteHtml() { return has(m.note) || ed ? E('note', esc(m.note || ''), 'div', 'note') : ''; }
+    function noteHtml() { return has(m.note) || ed ? B('note', E('note', esc(m.note || ''), 'div', 'note')) : ''; }
 
     var body = h.join('');
     if (!o.standalone) {
@@ -20559,7 +20976,7 @@ var DocHtml = (function () {
     while ((x = re.exec(html))) keys.push(x[1].replace(/&amp;/g, '&'));
     return keys;
   }
-  return { render: render, applyOverrides: applyOverrides, editableKeys: editableKeys, esc: esc };
+  return { render: render, applyOverrides: applyOverrides, editableKeys: editableKeys, hideableKeys: hideableKeys, fingerprints: fingerprints, prune: prune, esc: esc, TOP_HIDE: TOP_HIDE };
 })();
 <\/script>
 `,fonts:`<\!-- GENERATED by scripts/build-fonts.js from vendor/webfonts (SIL Open Font License). Do not edit by hand. -->
@@ -27697,7 +28114,7 @@ var App = (function () {
   var CHANGES = [
     { v: '2.2.0', date: '2026-12-20', items: [
       'Every document in every format: PDF, HTML, Google Docs / Word, Google Sheets / Excel / CSV, Google Slides / PowerPoint, or saved in Drive — open fonts, the same look as the PDF.',
-      'View & edit: change any text of a document (or add a section), save, and every format and the client link use your version.',
+      'Document studio: the PDF / View button opens the document ready to edit — type anywhere, ✕ remove any part (↺ bring it back), add paragraphs and sections anywhere, move sections, change the design; every format and the client link use your version.',
       'View as: the owner sees the app exactly as a team member or client sees it (read-only, with “Back to me”).',
       'Team & access: a roles & features matrix, features for one person, and handing over ownership.',
       'AI agent: looks things up by itself and prepares tasks, leads, notes, draft invoices, reminders and payments — you press “Do it”. Several keys per AI connection.',
@@ -27921,13 +28338,15 @@ var App = (function () {
        <li><b>মালিকানা হস্তান্তর:</b> <b>👑 Hand over ownership</b> → নতুন মালিক বাছুন → আপনার পাসওয়ার্ড → TRANSFER OWNERSHIP লিখুন। আপনি সব কোম্পানিতে অ্যাডমিন থাকবেন।</li>
        <li><b>AI এজেন্ট:</b> <span class="kbd">AI assistant</span> → Agent mode চালু। যেমন লিখুন “কে টাকা বাকি রেখেছে? কাল ফোন করার টাস্ক বানাও”। AI নিজে খুঁজে কার্ড বানাবে — আপনি <b>Do it</b> চাপলে তবেই হবে। এক কানেকশনে কয়েকটা কী রাখা যায় (Extra keys)।</li>
        <li><b>অনলাইন পেমেন্ট:</b> <span class="kbd">Settings → Online payments</span> → bKash বা SSLCommerz → Set up → কী বসান → প্রথমে Test mode → Check keys। তারপর ক্লায়েন্টের ইনভয়েস লিংকে <b>Pay with bKash</b> / <b>Card</b> বাটন আসে; টাকা এলে পেমেন্ট আর রিসিট নিজে নিজে হয়।</li>
-       <li><b>সব ফরম্যাট:</b> যেকোনো ডকুমেন্টে <b>⬇ All formats…</b> — PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive। <b>👁 View &amp; edit</b> → Edit texts → বদলান → Save — সব ফরম্যাটে আপনার লেখা যায়।</li></ul>`,
+       <li><b>সব ফরম্যাট:</b> যেকোনো ডকুমেন্টে <b>⬇ All formats…</b> — PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive।</li>
+       <li><b>ভিউ মোডে এডিট (স্টুডিও):</b> যেকোনো ডকুমেন্টের <b>PDF</b> বা <b>View</b> চাপলেই ডকুমেন্ট খোলে — যেকোনো লেখায় ক্লিক করে লিখুন। কোনো অংশের উপর মাউস রাখলে <b>✕</b> (মুছুন), <b>↑ ↓</b> (সরান), <b>＋ Paragraph</b>; দুই অংশের মাঝে <b>＋ New section here</b>। <b>🎨 Design</b> — এই ডকুমেন্টের রং ও স্টাইল। <b>Save</b> (Ctrl+S) — PDF, Word, Sheets, Slides, HTML, ক্লায়েন্ট লিংক সবখানে আপনার ভার্সন। মুছে ফেলা অংশ <b>↺ Show</b> দিয়ে ফেরত আনা যায়; <b>↺ Original</b> দিলে আগের মতো।</li></ul>`,
       `<ul><li><b>View as:</b> <span class="kbd">Settings → Team &amp; access</span> → <b>👁 View as</b> next to a person. You see exactly what they see — nothing can be changed. <b>Back to me</b> in the purple bar at the top.</li>
        <li><b>Feature ticks:</b> on the same page, <b>Roles &amp; features</b> — untick a part for a role → Save roles. For one person: <b>Features</b> next to them. The server checks it on every action.</li>
        <li><b>Hand over ownership:</b> <b>👑 Hand over ownership</b> → choose the new owner → your password → type TRANSFER OWNERSHIP. You stay an admin in every company.</li>
        <li><b>AI agent:</b> <span class="kbd">AI assistant</span> → Agent mode on. Write for example “Who owes us money? Make tasks to call them tomorrow.” The AI looks it up and prepares cards — nothing happens until you press <b>Do it</b>. A connection can hold several keys (Extra keys).</li>
        <li><b>Online payments:</b> <span class="kbd">Settings → Online payments</span> → bKash or SSLCommerz → Set up → keys → start in Test mode → Check keys. Then the client's invoice link shows <b>Pay with bKash</b> / <b>Card</b>; when the money arrives, the payment and receipt are recorded by themselves.</li>
-       <li><b>Every format:</b> on any document, <b>⬇ All formats…</b> — PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive. <b>👁 View &amp; edit</b> → Edit texts → change → Save — every format uses your text.</li></ul>`] },
+       <li><b>Every format:</b> on any document, <b>⬇ All formats…</b> — PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive.</li>
+       <li><b>Edit in view mode (the studio):</b> the <b>PDF</b> or <b>View</b> button of any document opens it ready to edit — click any text and type. Hover a part for <b>✕</b> (remove), <b>↑ ↓</b> (move), <b>＋ Paragraph</b>; <b>＋ New section here</b> between sections. <b>🎨 Design</b> — colours and style of this document. <b>Save</b> (Ctrl+S) — PDF, Word, Sheets, Slides, HTML and the client link all use it. <b>↺ Show</b> brings a removed part back; <b>↺ Original</b> undoes everything.</li></ul>`] },
 
     { id: 'update', who: 'admin', t: ['ভবিষ্যতে আপডেট — নতুন Claude বা ডেভেলপার দিয়ে', 'Future updates — with a new Claude chat or a developer'], b: [
       `<p>পুরো কোড আর তার ইতিহাস GitHub-এ আছে, তাই কিছুই হারাবে না। কোড ডাউনলোড করতে: GitHub পেজ → সবুজ <span class="kbd">Code</span> → <span class="kbd">Download ZIP</span>।</p>
@@ -31619,13 +32038,21 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
  * Pure string building — no DOM — so the server can run it too (Documents loads this file like pdfkit).
  *
  *   DocHtml.render(model, {editable, fontsCss, standalone, title})  -> HTML (a whole page when standalone)
- *   DocHtml.applyOverrides(model, overrides)                         -> model with the saved edits applied
- *   DocHtml.editableKeys(model)                                      -> the keys that can be edited
+ *   DocHtml.applyOverrides(model, overrides, {annotate})             -> model with the saved edits applied
+ *   DocHtml.editableKeys(model) / hideableKeys(model)                -> what may be changed / removed
+ *
+ * Overrides (saved per document, used by every format):
+ *   "<path>": "text"            a text changed (title, subtitle, a line, a paragraph, a clause, a box, the note, …)
+ *   "-hide": [keys]             parts removed (a section, a paragraph, a clause, a list, a box, a signature, the note…)
+ *   "+para": {"sections.3": []} paragraphs added at the end of a section
+ *   "+sections": [{heading, text}]   new sections;  "~sections": ["s0","n0","s1",…] the order of all sections
+ *   "theme.style|primary|accent": the design of this one document
+ * With {annotate:true} (the editor) nothing is removed: hidden parts are only marked, so they can come back.
  */
 var DocHtml = (function () {
   var DEF = { primary: '#1C2A5A', accent: '#C9A13B', tint: '#F6EDD2', soft: '#EEF2F8', ink: '#1C2A5A', muted: '#5B6478', text: '#414B66' };
   var TITLES = { invoice: 'INVOICE', receipt: 'PAYMENT RECEIPT', quotation: 'QUOTATION', agreement: 'SERVICE AGREEMENT', proposal: 'PROPOSAL & AGREEMENT', voucher: 'EXPENSE VOUCHER', salary: 'SALARY SLIP', statement: 'STATEMENT OF ACCOUNT' };
-  var LISTS = /(^|\.)(lines|bullets|ticks|text)$/; // edited as one block, one line each
+  var LISTS = /^(parties\.\d+\.lines|boxes\.\d+\.(text|ticks)|sections\.\d+\.bullets)$/; // edited as one block, one line each
   function has(v) { return v !== undefined && v !== null && String(v).trim() !== ''; }
   function arr(v) { return Array.isArray(v) ? v : []; }
   function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -31645,16 +32072,141 @@ var DocHtml = (function () {
     o[last] = LISTS.test(path) ? String(val).split('\n').map(function (x) { return x.trim(); }).filter(Boolean) : String(val);
     return true;
   }
-  function applyOverrides(model, ov) {
-    if (!ov || typeof ov !== 'object') return model;
-    var m = JSON.parse(JSON.stringify(model));
-    Object.keys(ov).forEach(function (k) { if (k.charAt(0) !== '+' && /^[a-zA-Z]+(\.[a-zA-Z0-9]+){0,4}$/.test(k)) setPath(m, k, ov[k]); });
-    arr(ov['+sections']).forEach(function (s) {
-      if (!s || (!has(s.heading) && !has(s.text))) return;
-      m.sections = arr(m.sections).concat([{ heading: String(s.heading || ''), paragraphs: String(s.text || '').split(/\n\s*\n/).map(function (x) { return x.trim(); }).filter(Boolean), _added: true }]);
+  var TOP_HIDE = ['subtitle', 'note', 'footer', 'qr', 'watermark', 'logoWatermark', 'stamp'];
+  // ------------------------------------------------------------- fingerprints
+  // Every saved change remembers a short fingerprint of what it changed. If the record changes later (a line is
+  // removed, a payment box appears and the boxes move), the fingerprint no longer matches and that change is set
+  // aside, so it can never land on the wrong line or box.
+  function hash(t) { var h = 5381, s2 = String(t === undefined || t === null ? '' : t); for (var i = 0; i < s2.length; i++) h = ((h << 5) + h + s2.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+  function at(o, path) {
+    var p = path.split('.');
+    for (var i = 0; i < p.length; i++) { if (o === null || o === undefined) return undefined; o = o[/^\d+$/.test(p[i]) ? +p[i] : p[i]]; }
+    return o;
+  }
+  function fp(m, key) {
+    var mm;
+    if ((mm = /^sections\.(\d+)(\.(heading|bullets|rows|table))?$/.exec(key))) {
+      var x = arr(m.sections)[+mm[1]];
+      if (!x) return 'x';
+      var sig = x.heading || arr(x.paragraphs)[0] || (arr(x.bullets).length ? 'b:' + x.bullets[0] : '') || (arr(x.clauses).length ? 'c:' + (x.clauses[0] && x.clauses[0].title) : '') ||
+        (x.table ? 't:' + arr(x.table.columns).map(function (c) { return c && c.label; }).join('/') : '') || (arr(x.rows).length ? 'r:' + (x.rows[0] && x.rows[0][0]) : '');
+      return hash(sig + '|' + (mm[3] || ''));
+    }
+    if ((mm = /^sections\.(\d+)\.clauses\.(\d+)$/.exec(key))) { var c = at(m, key); return c ? hash((c.number || '') + (c.title || '')) : 'x'; }
+    if ((mm = /^(boxes|parties|signatures|meta)\.(\d+)$/.exec(key))) { var b = arr(m[mm[1]])[+mm[2]]; return b ? hash(b.title || b.label || b.name || '') : 'x'; }
+    var v = at(m, key);
+    if (v === undefined) return 'x';
+    if (key === 'title' && !has(v)) v = TITLES[m.kind] || '';
+    return hash(Array.isArray(v) ? v.join('\n') : (v && typeof v === 'object' ? JSON.stringify(v) : v));
+  }
+  /** The fingerprints of every change in ov, taken on the original model (the server keeps them with the edits). */
+  function fingerprints(m, ov) {
+    var out = {};
+    Object.keys(ov || {}).forEach(function (k) {
+      if (k.charAt(0) === '+' || k.charAt(0) === '-' || k.charAt(0) === '~' || k.charAt(0) === '@' || /^theme\./.test(k)) return;
+      out[k] = fp(m, k);
     });
+    arr(ov && ov['-hide']).forEach(function (k) { if (TOP_HIDE.indexOf(k) < 0) out[k] = fp(m, k); });
+    Object.keys((ov && ov['+para']) || {}).forEach(function (k) { out[k] = fp(m, k); });
+    arr(ov && ov['~sections']).forEach(function (id) { if (/^s\d+$/.test(id)) out['sections.' + id.slice(1)] = fp(m, 'sections.' + id.slice(1)); });
+    return out;
+  }
+  /** Where did this part go? The one place (same kind, other position) whose fingerprint matches, or null. */
+  function relocate(m, key, want) {
+    var parts = key.split('.'), nums = [];
+    parts.forEach(function (p, i) { if (/^\d+$/.test(p)) nums.push(i); });
+    if (!nums.length) return null;
+    var found = [];
+    (function walk(n, pp) {
+      if (n === nums.length) { var k2 = pp.join('.'); if (k2 !== key && fp(m, k2) === want) found.push(k2); return; }
+      var list = at(m, pp.slice(0, nums[n]).join('.'));
+      for (var j = 0; Array.isArray(list) && j < list.length && found.length < 2; j++) { var q = pp.slice(); q[nums[n]] = String(j); walk(n + 1, q); }
+    })(0, parts.slice());
+    return found.length === 1 ? found[0] : null;
+  }
+  /** The saved changes that still fit the document as it is now: a moved part takes its change along; a part that is gone takes it away. */
+  function prune(m, ov) {
+    if (!ov || typeof ov !== 'object' || !ov['@fp']) return ov;
+    var F = ov['@fp'], F2 = {};
+    var where = function (k) {
+      if (F[k] === undefined) return k;
+      if (F[k] === fp(m, k)) { F2[k] = F[k]; return k; }
+      var r = relocate(m, k, F[k]); if (r) F2[r] = F[k];
+      return r;
+    };
+    var out = {};
+    Object.keys(ov).forEach(function (k) {
+      if (k === '@fp') return;
+      if (k === '-hide') { var hh = arr(ov[k]).map(where).filter(Boolean); if (hh.length) out[k] = hh; return; }
+      if (k === '+para') { var pp = {}; Object.keys(ov[k] || {}).forEach(function (q) { var w = where(q); if (w) pp[w] = ov[k][q]; }); if (Object.keys(pp).length) out[k] = pp; return; }
+      if (k === '~sections') { var ids = arr(ov[k]).map(function (id) { if (!/^s\d+$/.test(id)) return id; var w = where('sections.' + id.slice(1)); return w ? 's' + w.split('.')[1] : null; }).filter(Boolean); if (ids.length) out[k] = ids; return; }
+      if (k.charAt(0) === '+' || /^theme\./.test(k)) { out[k] = ov[k]; return; }
+      var w2 = where(k); if (w2) out[w2] = ov[k];
+    });
+    out['@fp'] = F2;
+    return out;
+  }
+  function paras(t) { return String(t || '').split(/\n\s*\n/).map(function (x) { return x.trim(); }).filter(Boolean); }
+  function applyOverrides(model, ov, opts) {
+    if (!ov || typeof ov !== 'object') return model;
+    var annotate = !!(opts && opts.annotate);
+    var m = JSON.parse(JSON.stringify(model));
+    ov = prune(m, ov);
+    // 1. texts (always on the original places)
+    Object.keys(ov).forEach(function (k) { if (/^[a-zA-Z]+(\.[a-zA-Z0-9]+){0,4}$/.test(k) && !k.split('.').some(function (q) { return q in Object.prototype; })) setPath(m, k, ov[k]); });
+    // 2. every section gets an id and every paragraph its key, so edits keep their place after moving or removing
+    var secs = arr(m.sections).map(function (x, i) {
+      if (!x) return null;
+      x._id = 's' + i; x._pk = arr(x.paragraphs).map(function (p, j) { return 'sections.' + i + '.paragraphs.' + j; });
+      return x;
+    });
+    var plus = ov['+para'] && typeof ov['+para'] === 'object' ? ov['+para'] : {};
+    Object.keys(plus).forEach(function (k) {
+      var mm = /^sections\.(\d+)$/.exec(k), x = mm && secs[+mm[1]];
+      if (!x) return;
+      arr(plus[k]).forEach(function (t, n) { if (!has(t) && !annotate) return; x.paragraphs = arr(x.paragraphs).concat([String(t || '')]); x._pk.push('+para.' + k + '.' + n); });
+    });
+    var added = [];
+    arr(ov['+sections']).forEach(function (n, i) {
+      if (!n || (!annotate && !has(n.heading) && !has(n.text))) return;
+      added.push({ heading: String(n.heading || ''), paragraphs: paras(n.text), _id: 'n' + i, _n: i, _added: true });
+    });
+    // 3. order: the saved order first, then anything not in it (new sections at the end)
+    var all = secs.filter(Boolean).concat(added), byId = {};
+    all.forEach(function (x) { byId[x._id] = x; });
+    var order = arr(ov['~sections']).filter(function (id, i, a) { return byId[id] && a.indexOf(id) === i; });
+    all.forEach(function (x) { if (order.indexOf(x._id) < 0) order.push(x._id); });
+    m.sections = order.map(function (id) { return byId[id]; });
+    // 4. removed parts
+    var H = {}; arr(ov['-hide']).forEach(function (k) { H[k] = true; });
+    if (annotate) m._hide = H;
+    else {
+      TOP_HIDE.forEach(function (k) { if (!H[k]) return; if (k === 'footer') m.noFooter = true; else if (k === 'qr' || k === 'logoWatermark' || k === 'stamp') delete m[k]; else m[k] = ''; });
+      m.sections = m.sections.filter(function (x) { return !(x._id.charAt(0) === 's' && H['sections.' + x._id.slice(1)]); }).map(function (x) {
+        if (x._id.charAt(0) !== 's') return x;
+        var b = 'sections.' + x._id.slice(1);
+        var keep = arr(x.paragraphs).map(function (p, j) { return { p: p, k: x._pk[j] }; }).filter(function (o) { return !H[o.k]; });
+        x.paragraphs = keep.map(function (o) { return o.p; }); x._pk = keep.map(function (o) { return o.k; });
+        if (x.clauses) x.clauses = x.clauses.map(function (c, j) { return H[b + '.clauses.' + j] ? null : c; }).filter(Boolean);
+        ['bullets', 'rows', 'table', 'heading'].forEach(function (f) { if (H[b + '.' + f]) delete x[f]; });
+        return x;
+      });
+      ['boxes', 'signatures', 'parties', 'meta'].forEach(function (f) { if (Array.isArray(m[f])) m[f] = m[f].map(function (v, i) { return H[f + '.' + i] ? null : v; }).filter(Boolean); });
+    }
     m._edited = true;
     return m;
+  }
+  /** What may be removed: whole sections and their parts, boxes, signatures, parties, info cells, and the small parts. */
+  function hideableKeys(m) {
+    var out = TOP_HIDE.slice();
+    arr(m.sections).forEach(function (x, i) {
+      if (!x) return;
+      var b = 'sections.' + i; out.push(b, b + '.heading', b + '.bullets', b + '.rows', b + '.table');
+      arr(x.paragraphs).forEach(function (p, j) { out.push(b + '.paragraphs.' + j); });
+      arr(x.clauses).forEach(function (c, j) { out.push(b + '.clauses.' + j); });
+    });
+    ['boxes', 'signatures', 'parties', 'meta'].forEach(function (f) { arr(m[f]).forEach(function (v, i) { out.push(f + '.' + i); }); });
+    return out;
   }
 
   // ------------------------------------------------------------- page
@@ -31691,6 +32243,12 @@ var DocHtml = (function () {
       '.sig .ln{border-top:1.3px solid ' + C.primary + ';margin-top:30px;padding-top:4px;font-weight:700;color:' + C.ink + '}.note{text-align:center;font-size:11px;color:' + C.muted + ';margin:14px 0}',
       '.foot{position:relative;z-index:1;display:flex;justify-content:space-between;background:' + C.primary + ';color:#fff;font-size:10.5px;padding:9px 34px}.foot.light{background:#fff;color:' + C.muted + ';border-top:1px solid #e3e8ef}',
       '.online{font-size:11.5px;color:' + C.muted + ';margin-top:10px}.online a{color:' + C.primary + '}',
+      '.blk{position:relative}.blk>.ctl{position:absolute;right:-6px;top:-14px;display:none;gap:3px;z-index:6;font:600 11px Poppins,sans-serif}.blk:hover>.ctl,.blk:focus-within>.ctl{display:flex}',
+      '.ctl button{border:1px solid #cfd8e3;background:#fff;color:#1c2a5a;border-radius:7px;padding:2px 7px;cursor:pointer;font:inherit;box-shadow:0 2px 6px rgba(0,0,0,.08)}.ctl button:hover{background:#1c2a5a;color:#fff}.ctl button.x:hover{background:#b42318;border-color:#b42318}',
+      '.blk.hid>*:not(.ctl){opacity:.28;text-decoration:line-through}.blk.hid{background:repeating-linear-gradient(135deg,transparent 0 8px,rgba(180,35,24,.05) 8px 16px);border-radius:4px}.blk.hid>.ctl{display:flex}',
+      '.addbar{display:flex;gap:6px;justify-content:center;margin:2px 0 8px;opacity:.0;transition:opacity .15s}.blk:hover+.addbar,.addbar:hover,.addbar.show{opacity:1}.addbar button{border:1px dashed #9fb3c8;background:#f7fafc;color:#1f6f9c;border-radius:8px;padding:3px 10px;font:600 11.5px Poppins,sans-serif;cursor:pointer}',
+      '.sec.new{border-left:3px solid #1f6f9c;padding-left:10px}',
+      '[contenteditable=true]{min-height:1.3em}.newtext{min-height:3em!important;font-size:13px;line-height:1.6}[contenteditable=true]:empty:before{content:"Write here…";color:#9aa6b5}',
       '[contenteditable=true]{outline:1px dashed rgba(31,111,156,.45);outline-offset:2px;border-radius:3px;cursor:text}[contenteditable=true]:hover{background:rgba(255,236,170,.35)}[contenteditable=true]:focus{outline:2px solid #1f6f9c;background:#fffbe8}',
       '@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none}@page{size:A4;margin:0}}',
       '@media (max-width:640px){.band{flex-direction:column;align-items:flex-start}.co{text-align:left}.body{padding:16px}.meta{grid-template-columns:1fr 1fr}}'
@@ -31703,28 +32261,42 @@ var DocHtml = (function () {
     var C = { primary: hex(t.primary, DEF.primary), accent: hex(t.accent, DEF.accent), tint: hex(t.tint, DEF.tint), soft: hex(t.soft, DEF.soft), ink: hex(t.ink || t.primary, DEF.ink), muted: hex(t.muted, DEF.muted), text: hex(t.text, DEF.text) };
     var light = t.style === 'minimal';
     var ed = !!o.editable;
-    var E = function (key, inner, tag, cls) { tag = tag || 'span'; return '<' + tag + (cls ? ' class="' + cls + '"' : '') + (ed ? ' data-k="' + esc(key) + '" contenteditable="true"' + (LISTS.test(key) ? ' data-list="1"' : '') : '') + '>' + inner + '</' + tag + '>'; };
+    var HID = m._hide || {};
+    /** A part that can be removed (and in the editor: brought back) — wrapped with its little buttons. */
+    var B = function (key, inner, extra) {
+      if (!ed) return inner;
+      var hid = !!HID[key], isNew = /^\+/.test(key);
+      return '<div class="blk' + (hid ? ' hid' : '') + '" data-b="' + esc(key) + '"><span class="ctl" contenteditable="false">' + (extra || '') +
+        (hid ? '<button type="button" data-act="show" title="Bring it back">↺ Show</button>' : '<button type="button" class="x" data-act="' + (isNew ? 'drop' : 'hide') + '" title="Remove from the document">✕</button>') + '</span>' + inner + '</div>';
+    };
+    var MONEY = /(Tk\.?|৳|BDT|USD|\$)\s?[0-9][0-9,]*/;
+    var locked = function (key, inner) { return /^meta\./.test(key) || /^boxes\.\d+\.rows\.\d+\.1$/.test(key) || (/^boxes\.\d+\.(text|ticks)$/.test(key) && MONEY.test(inner)); };
+    var E = function (key, inner, tag, cls) { tag = tag || 'span'; var e2 = ed && !locked(key, inner); return '<' + tag + (cls ? ' class="' + cls + '"' : '') + (e2 ? ' data-k="' + esc(key) + '" contenteditable="true"' + (LISTS.test(key) && key.charAt(0) !== '+' ? ' data-list="1"' : '') : '') + '>' + inner + '</' + tag + '>'; };
     var lines = function (key, list) { return E(key, arr(list).map(function (x) { return '<div>' + esc(x) + '</div>'; }).join('') || (ed ? '<div></div>' : ''), 'div'); };
     var co = m.company || {};
     var h = [];
     h.push('<div class="page">');
-    if (m.logoWatermark && /^data:image\//.test(m.logoWatermark.src || '')) h.push('<img class="wm" alt="" style="opacity:' + Math.max(0.02, Math.min(0.2, +m.logoWatermark.opacity || 0.06)) + '" src="' + esc(m.logoWatermark.src) + '">');
-    if (has(m.watermark)) h.push('<div class="wmt" style="color:' + (/CANCEL|VOID|OVERDUE/.test(m.watermark) ? 'rgba(180,35,24,.08)' : 'rgba(28,42,90,.07)') + '">' + esc(m.watermark) + '</div>');
+    if (m.logoWatermark && !HID.logoWatermark && /^data:image\//.test(m.logoWatermark.src || '')) h.push('<img class="wm" alt="" style="opacity:' + Math.max(0.02, Math.min(0.2, +m.logoWatermark.opacity || 0.06)) + '" src="' + esc(m.logoWatermark.src) + '">');
+    if (ed && (has(m.watermark) || (m.logoWatermark && m.logoWatermark.src) || (m.stamp && has(m.stamp.text)))) h.push('<div style="position:relative;z-index:7;display:flex;gap:6px;justify-content:flex-end;padding:6px 10px;background:#f7fafc;border-bottom:1px solid #e3e8ef;font:600 11px Poppins,sans-serif;color:#5b6478">' +
+      (has(m.watermark) ? (HID.watermark ? '<button type="button" data-act="show" data-key="watermark">↺ Show the “' + esc(m.watermark) + '” mark</button>' : '<button type="button" data-act="hide" data-key="watermark">✕ Remove the “' + esc(m.watermark) + '” mark</button>') : '') +
+      (m.logoWatermark && m.logoWatermark.src ? (HID.logoWatermark ? '<button type="button" data-act="show" data-key="logoWatermark">↺ Show the faint logo</button>' : '<button type="button" data-act="hide" data-key="logoWatermark">✕ Remove the faint logo</button>') : '') +
+      (m.stamp && has(m.stamp.text) ? (HID.stamp ? '<button type="button" data-act="show" data-key="stamp">↺ Show the stamp</button>' : '<button type="button" data-act="hide" data-key="stamp">✕ Remove the stamp</button>') : '') + '</div>');
+    if (has(m.watermark) && !HID.watermark) h.push('<div class="wmt" style="color:' + (/CANCEL|VOID|OVERDUE/.test(m.watermark) ? 'rgba(180,35,24,.08)' : 'rgba(28,42,90,.07)') + '">' + esc(m.watermark) + '</div>');
     // header band
-    h.push('<div class="band' + (light ? ' light' : '') + '"><div>' + E('title', esc(has(m.title) ? m.title : TITLES[m.kind] || 'DOCUMENT'), 'h1') + (has(m.subtitle) || ed ? E('subtitle', esc(m.subtitle || ''), 'div', 'sub') : '') + '</div>');
+    h.push('<div class="band' + (light ? ' light' : '') + '"><div>' + E('title', esc(has(m.title) ? m.title : TITLES[m.kind] || 'DOCUMENT'), 'h1') + (has(m.subtitle) || ed ? B('subtitle', E('subtitle', esc(m.subtitle || ''), 'div', 'sub')) : '') + '</div>');
     h.push('<div class="co">' + (co.logo && /^data:image\//.test(co.logo) ? '<img alt="" src="' + esc(co.logo) + '">' : '') + '<div><b>' + esc(co.name) + '</b>' + [co.website, co.email, co.phone].filter(has).map(function (x) { return '<small>' + esc(x) + '</small>'; }).join('') + '</div></div></div>');
     h.push('<div class="body">');
     var meta = arr(m.meta).filter(function (c) { return c && (has(c.label) || has(c.value)); }).slice(0, 6);
-    if (meta.length) h.push('<div class="meta" style="--n:' + meta.length + '">' + meta.map(function (c, i) { return '<div class="' + (c.highlight ? 'hl' : '') + '"><small>' + esc(c.label) + '</small>' + E('meta.' + i + '.value', esc(c.value), 'b', c.tone ? 't-' + c.tone : '') + '</div>'; }).join('') + '</div>');
+    if (meta.length) h.push('<div class="meta" style="--n:' + meta.length + '">' + meta.map(function (c, i) { return '<div class="' + (c.highlight ? 'hl' : '') + '">' + B('meta.' + i, '<small>' + esc(c.label) + '</small>' + E('meta.' + i + '.value', esc(c.value), 'b', c.tone ? 't-' + c.tone : '')) + '</div>'; }).join('') + '</div>');
     var parties = arr(m.parties).filter(Boolean);
-    if (parties.length) h.push('<div class="parties">' + parties.map(function (p, i) { return '<div class="party"><small>' + esc(p.label) + '</small>' + E('parties.' + i + '.name', esc(p.name), 'b') + lines('parties.' + i + '.lines', p.lines) + '</div>'; }).join('') + '</div>');
+    if (parties.length) h.push('<div class="parties">' + parties.map(function (p, i) { return B('parties.' + i, '<div class="party"><small>' + esc(p.label) + '</small>' + E('parties.' + i + '.name', esc(p.name), 'b') + lines('parties.' + i + '.lines', p.lines) + '</div>'); }).join('') + '</div>');
     var parts = { table: tableHtml, totals: totalsHtml, boxes: boxesHtml, sections: sectionsHtml, signatures: sigsHtml, note: noteHtml };
     var order = arr(m.order).length ? m.order : m.kind === 'proposal' ? ['sections', 'boxes', 'signatures', 'note'] : m.kind === 'agreement' ? ['sections', 'table', 'totals', 'boxes', 'signatures', 'note'] : ['table', 'totals', 'boxes', 'sections', 'signatures', 'note'];
     order.forEach(function (p) { if (parts[p]) h.push(parts[p]()); });
-    if (m.qr && has(m.qr.text)) h.push('<div class="online">' + esc(m.qr.caption || 'View online') + ': <a href="' + esc(m.qr.text) + '">' + esc(m.qr.text) + '</a></div>');
+    if (m.qr && has(m.qr.text)) h.push(B('qr', '<div class="online">' + esc(m.qr.caption || 'View online') + ': <a href="' + esc(m.qr.text) + '">' + esc(m.qr.text) + '</a></div>'));
     h.push('</div>');
-    var foot = has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  ');
-    h.push('<div class="foot' + (light ? ' light' : '') + '">' + E('footer', esc(foot)) + '<span>' + esc(m._edited ? '' : '') + '</span></div></div>');
+    var foot = m.noFooter ? '' : has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  ');
+    h.push('<div class="foot' + (light ? ' light' : '') + '">' + (ed ? B('footer', E('footer', esc(foot))) : esc(foot)) + '<span></span></div></div>');
 
     function tableHtml() {
       var tb = m.table; if (!tb || !arr(tb.columns).length) return '';
@@ -31743,46 +32315,62 @@ var DocHtml = (function () {
       if (rows.length) out += '<div class="totals">' + rows.map(function (r) { return '<div class="' + (r.strong ? 's' : '') + '"><span>' + esc(r.label) + '</span><b>' + esc(r.value) + '</b></div>'; }).join('') + '</div>';
       if (m.totalBar && (has(m.totalBar.label) || has(m.totalBar.value))) out += '<div class="bar">' + E('totalBar.label', esc(m.totalBar.label)) + '<b>' + esc(m.totalBar.value) + '</b></div>';
       arr(m.afterBars).filter(Boolean).forEach(function (r) { out += '<div class="ab ' + (r.tone === 'red' ? 'red' : 'green') + '"><span>' + esc(r.label) + '</span><span>' + esc(r.value) + '</span></div>'; });
-      if (m.stamp && has(m.stamp.text)) out += '<div class="stamp">' + esc(m.stamp.text) + (has(m.stamp.sub) ? ' <small style="font-size:11px">' + esc(m.stamp.sub) + '</small>' : '') + '</div>';
+      if (m.stamp && has(m.stamp.text) && !HID.stamp) out += '<div class="stamp">' + esc(m.stamp.text) + (has(m.stamp.sub) ? ' <small style="font-size:11px">' + esc(m.stamp.sub) + '</small>' : '') + '</div>';
       return out;
     }
     function boxesHtml() {
       var bx = arr(m.boxes).filter(Boolean);
       if (!bx.length) return '';
       return '<div class="boxes">' + bx.map(function (b, i) {
-        return '<div class="box ' + esc(b.tone || 'soft') + '">' + (has(b.title) ? E('boxes.' + i + '.title', esc(b.title), 'h4') : '') +
+        return B('boxes.' + i, '<div class="box ' + esc(b.tone || 'soft') + '">' + (has(b.title) ? E('boxes.' + i + '.title', esc(b.title), 'h4') : '') +
           arr(b.rows).map(function (r, j) { return '<div>' + (has(r[0]) ? '<b>' + esc(r[0]) + ':</b> ' : '') + E('boxes.' + i + '.rows.' + j + '.1', esc(r[1])) + '</div>'; }).join('') +
           (arr(b.ticks).length ? E('boxes.' + i + '.ticks', '<ul>' + b.ticks.map(function (x) { return '<li>' + esc(String(x).replace(/^[\s\u2713\u2714]+/, '')) + '</li>'; }).join('') + '</ul>', 'div') : '') +
-          (arr(b.text).length ? lines('boxes.' + i + '.text', b.text) : '') + (has(b.closing) ? E('boxes.' + i + '.closing', esc(b.closing), 'div', 'cl') : '') + '</div>';
+          (arr(b.text).length ? lines('boxes.' + i + '.text', b.text) : '') + (has(b.closing) ? E('boxes.' + i + '.closing', esc(b.closing), 'div', 'cl') : '') + '</div>');
       }).join('') + '</div>';
     }
     function sectionsHtml() {
-      return arr(m.sections).filter(Boolean).map(function (s, i) {
-        var o2 = '<div class="sec">' + (has(s.heading) ? E('sections.' + i + '.heading', esc(s.heading), 'h3') : '');
-        arr(s.paragraphs).forEach(function (p, j) { o2 += E('sections.' + i + '.paragraphs.' + j, esc(p), 'p'); });
-        arr(s.clauses).forEach(function (c, j) { if (c) o2 += '<div class="cla"><b>' + esc(c.number || (j + 1) + '.') + ' ' + E('sections.' + i + '.clauses.' + j + '.title', esc(c.title || '')) + '</b> — ' + E('sections.' + i + '.clauses.' + j + '.text', esc(c.text || '')) + '</div>'; });
-        if (arr(s.bullets).length) o2 += E('sections.' + i + '.bullets', '<ul>' + s.bullets.map(function (b) { return '<li>' + esc(String(b).replace(/^[\s\u2713\u2714\u2022-]+/, '')) + '</li>'; }).join('') + '</ul>', 'div');
-        if (arr(s.rows).length) o2 += '<table>' + s.rows.map(function (r) { return '<tr><td style="width:38%;font-weight:700">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>';
-        if (s.table && arr(s.table.columns).length) {
-          var cols = s.table.columns, hi = typeof s.table.highlight === 'number' ? s.table.highlight : -1;
-          o2 += '<table style="margin-top:8px"><thead><tr>' + cols.map(function (c, ci) { return '<th class="' + (ci === hi ? 'hi ' : '') + (c.align === 'center' ? 'c' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
-            arr(s.table.rows).map(function (r) {
-              if (r._group) return '<tr><td class="g" colspan="' + cols.length + '">' + esc(String(r._group).toUpperCase()) + '</td></tr>';
-              return '<tr>' + cols.map(function (c, ci) { var v = r[c.key] === undefined ? '' : String(r[c.key]); return '<td class="' + (ci === hi ? 'hi ' : '') + (ci ? 'c' : '') + '">' + (/^\s*[\u2713\u2714]\s*$/.test(v) ? '<span class="tick">✓</span>' : esc(v)) + '</td>'; }).join('') + '</tr>';
-            }).join('') + '</tbody></table>';
+      var list = arr(m.sections).filter(Boolean);
+      var addBar = function (id) { return ed ? '<div class="addbar' + (list.length ? '' : ' show') + '" contenteditable="false"><button type="button" data-act="addsec" data-after="' + esc(id) + '">＋ New section here</button></div>' : ''; };
+      var out = ed ? addBar('') : '';
+      list.forEach(function (x, pos) {
+        var i = x._id && x._id.charAt(0) === 's' ? +x._id.slice(1) : -1;
+        var isNew = !!x._added, b = isNew ? '+sections.' + x._n : 'sections.' + (i >= 0 ? i : pos);
+        var o2 = '';
+        if (isNew) {
+          o2 += E(b + '.heading', esc(x.heading || ''), 'h3') + E(b + '.text', arr(x.paragraphs).map(function (p) { return '<p>' + esc(p) + '</p>'; }).join(''), 'div', 'newtext');
+        } else {
+          if (has(x.heading)) o2 += E(b + '.heading', esc(x.heading), 'h3');
+          arr(x.paragraphs).forEach(function (p, j) {
+            var k = x._pk ? x._pk[j] : b + '.paragraphs.' + j;
+            o2 += /^\+/.test(k) ? B(k, E(k, esc(p), 'p')) : B(k, E(k, esc(p), 'p'));
+          });
+          arr(x.clauses).forEach(function (c, j) { if (c) o2 += B(b + '.clauses.' + j, '<div class="cla"><b>' + esc(c.number || (j + 1) + '.') + ' ' + E(b + '.clauses.' + j + '.title', esc(c.title || '')) + '</b> — ' + E(b + '.clauses.' + j + '.text', esc(c.text || '')) + '</div>'); });
+          if (arr(x.bullets).length) o2 += B(b + '.bullets', E(b + '.bullets', '<ul>' + x.bullets.map(function (t) { return '<li>' + esc(String(t).replace(/^[\s\u2713\u2714\u2022-]+/, '')) + '</li>'; }).join('') + '</ul>', 'div'));
+          if (arr(x.rows).length) o2 += B(b + '.rows', '<table>' + x.rows.map(function (r) { return '<tr><td style="width:38%;font-weight:700">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>');
+          if (x.table && arr(x.table.columns).length) {
+            var cols = x.table.columns, hi = typeof x.table.highlight === 'number' ? x.table.highlight : -1;
+            o2 += B(b + '.table', '<table style="margin-top:8px"><thead><tr>' + cols.map(function (c, ci) { return '<th class="' + (ci === hi ? 'hi ' : '') + (c.align === 'center' ? 'c' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+              arr(x.table.rows).map(function (r) {
+                if (r._group) return '<tr><td class="g" colspan="' + cols.length + '">' + esc(String(r._group).toUpperCase()) + '</td></tr>';
+                return '<tr>' + cols.map(function (c, ci) { var v = r[c.key] === undefined ? '' : String(r[c.key]); return '<td class="' + (ci === hi ? 'hi ' : '') + (ci ? 'c' : '') + '">' + (/^\s*[\u2713\u2714]\s*$/.test(v) ? '<span class="tick">✓</span>' : esc(v)) + '</td>'; }).join('') + '</tr>';
+              }).join('') + '</tbody></table>');
+          }
         }
-        return o2 + '</div>';
-      }).join('');
+        var tools = ed ? '<button type="button" data-act="up" title="Move up">↑</button><button type="button" data-act="down" title="Move down">↓</button>' + (isNew ? '' : '<button type="button" data-act="addp" title="Add a paragraph at the end of this section">＋ Paragraph</button>') : '';
+        var secHtml = '<div class="sec' + (isNew ? ' new' : '') + '"' + (ed ? ' data-sec="' + esc(x._id || ('s' + pos)) + '"' : '') + '>' + o2 + '</div>';
+        out += ed ? B(b, secHtml, tools) + addBar(x._id || ('s' + pos)) : secHtml;
+      });
+      return out;
     }
     function sigsHtml() {
       var sg = arr(m.signatures).filter(Boolean);
       if (!sg.length) return '';
       return '<div class="sigs">' + sg.map(function (s, i) {
         var mark = s.image && /^data:image\//.test(s.image) ? '<img alt="" src="' + esc(s.image) + '">' : s.typed && has(s.typed.text) ? '<div class="ty">' + esc(s.typed.text) + '</div>' : '';
-        return '<div class="sig"><small>' + esc(s.label) + '</small>' + mark + '<div class="ln">' + E('signatures.' + i + '.name', esc(s.name || '')) + '</div><div>' + E('signatures.' + i + '.title', esc(s.title || '')) + '</div>' + (has(s.date) ? '<div>' + esc(s.date) + '</div>' : '') + '</div>';
+        return B('signatures.' + i, '<div class="sig"><small>' + esc(s.label) + '</small>' + mark + '<div class="ln">' + E('signatures.' + i + '.name', esc(s.name || '')) + '</div><div>' + E('signatures.' + i + '.title', esc(s.title || '')) + '</div>' + (has(s.date) ? '<div>' + esc(s.date) + '</div>' : '') + '</div>');
       }).join('') + '</div>';
     }
-    function noteHtml() { return has(m.note) || ed ? E('note', esc(m.note || ''), 'div', 'note') : ''; }
+    function noteHtml() { return has(m.note) || ed ? B('note', E('note', esc(m.note || ''), 'div', 'note')) : ''; }
 
     var body = h.join('');
     if (!o.standalone) {
@@ -31801,7 +32389,7 @@ var DocHtml = (function () {
     while ((x = re.exec(html))) keys.push(x[1].replace(/&amp;/g, '&'));
     return keys;
   }
-  return { render: render, applyOverrides: applyOverrides, editableKeys: editableKeys, esc: esc };
+  return { render: render, applyOverrides: applyOverrides, editableKeys: editableKeys, hideableKeys: hideableKeys, fingerprints: fingerprints, prune: prune, esc: esc, TOP_HIDE: TOP_HIDE };
 })();
 </script>
 
@@ -31814,7 +32402,11 @@ var DocHtml = (function () {
   .dv-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; position: sticky; top: 0; z-index: 5; background: var(--surface); padding: 8px 0 10px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
   .dv-wrap { background: #eef2f6; border-radius: 12px; padding: 10px; max-height: 70vh; overflow: auto; }
   .dv-wrap .page { margin: 0 auto; }
-  .dv-hint { font-size: 12px; color: var(--slate); }
+  .dv-hint { font-size: 12px; color: var(--slate); margin-bottom: 6px; }
+  .dv-design { background: var(--surface-2, #f4f7fa); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+  .studio .dv-wrap { max-height: 72vh; }
+  @media (max-width: 640px) { .studio .dv-bar { gap: 5px; } .studio .dv-bar .btn { padding: 6px 10px; font-size: 13px; min-height: 34px; } .studio .dv-hint { font-size: 11px; } .studio .dv-wrap { padding: 4px; max-height: 64vh; } }
+  .studio [contenteditable=true]:empty:before { content: 'Write here…'; color: #9aa6b5; }
 </style>
 <script>
 (function () {
@@ -31838,20 +32430,21 @@ var DocHtml = (function () {
   A.docMenu = function (kind, id, o) {
     o = o || {};
     var canLink = ['invoice', 'quote', 'agreement', 'proposal', 'receipt'].indexOf(kind) >= 0 && A.can('editor');
-    var box = el(String(html`<div class="stack-sm"><div class="fmt-grid">${FORMATS.filter(function (f) { return f[0] !== 'link' || canLink; }).map(function (f) {
+    var editor = A.can('editor') && !(S.boot && S.boot.viewAs);
+    var box = el(String(html`<div class="stack-sm"><div class="fmt-grid">${FORMATS.filter(function (f) { return (f[0] !== 'link' || canLink) && (editor || ['pdf', 'html', 'csv'].indexOf(f[0]) >= 0); }).map(function (f) {
       return html`<button class="fmt" type="button" data-f="${f[0]}"><span class="ic" style="background:${f[3]}">${f[0] === 'gdoc' || f[0] === 'gsheet' || f[0] === 'gslides' ? 'G' : f[0].toUpperCase().slice(0, 4)}</span><span><b>${f[1]}</b><small>${f[2]}</small></span></button>`; })}</div>
-      <label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>
+      ${editor ? html`<label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>` : html`<div class="tiny muted">Word, Excel, PowerPoint and Google files are made in the company Drive — an editor can make them.</div>`}
       <div class="tiny muted">Every format shows the same document, with the texts you changed in “View &amp; edit”. Google files are made in your Drive → Everstone CRM → ${S.boot.company ? S.boot.company.name : 'company'} → Documents.</div></div>`));
     var m = A.modal({ title: 'Download / save the ' + (LABEL[kind] || 'document'), body: box, wide: true });
     box.addEventListener('click', function (e) {
       var b = e.target.closest('[data-f]'); if (!b) return;
-      var f = b.getAttribute('data-f'), share = $('[data-share]', box).checked;
+      var f = b.getAttribute('data-f'), share = !!($('[data-share]', box) && $('[data-share]', box).checked);
       if (f === 'link') {
         b.disabled = true;
         A.rpc('docs.share', { kind: kind === 'receipt' ? 'receipt' : kind, id: id }).then(function (r) { if (A.copy) A.copy(r.url); A.toast('Live link copied: ' + r.url, { link: r.url }); }).catch(A.fail).then(function () { b.disabled = false; });
         return;
       }
-      if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(A.download).catch(A.fail).then(function () { b.disabled = false; }); return; }
+      if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (pf) { A.previewPdf(pf); }).catch(A.fail).then(function () { b.disabled = false; }); return; }
       if (window.__demo && /^(gdoc|gsheet|gslides|docx|xlsx|pptx|drive)$/.test(f)) { A.toast('In the live app this makes a real ' + b.querySelector('b').textContent + ' in your Google Drive. (The demo has no Drive.)'); return; }
       b.disabled = true; var old = b.querySelector('small').textContent; b.querySelector('small').textContent = 'Making it…';
       A.rpc('docs.export', { kind: kind, id: id, format: f, share: share }).then(function (r) {
@@ -31862,7 +32455,7 @@ var DocHtml = (function () {
     return m;
   };
 
-  // ------------------------------------------------------------------ View & edit
+  // ------------------------------------------------------------------ View & edit (the document studio)
   function getPath(o, path) {
     var p = path.split('.');
     for (var i = 0; i < p.length; i++) { if (o === null || o === undefined) return undefined; o = o[/^\d+$/.test(p[i]) ? +p[i] : p[i]]; }
@@ -31873,61 +32466,229 @@ var DocHtml = (function () {
       var items = $$('li, div', node).filter(function (x) { return !x.querySelector('li, div'); }).map(function (x) { return x.textContent.trim(); }).filter(Boolean);
       return (items.length ? items : node.innerText.split('\n').map(function (x) { return x.trim(); }).filter(Boolean)).join('\n');
     }
+    if (/\.text$/.test(node.getAttribute('data-k') || '') && /^\+sections\./.test(node.getAttribute('data-k'))) {
+      var ps = $$('p, div', node).map(function (x) { return x.innerText.trim(); }).filter(Boolean);
+      return ps.length ? ps.join('\n\n') : node.innerText.trim();
+    }
     return node.innerText.replace(/\s+\n/g, '\n').trim();
   }
-  /** The document as the client sees it; "Edit texts" makes the words editable; Save keeps them for every format. */
-  A.docView = function (kind, id) {
-    var box = el('<div><div class="dv-bar"></div><div class="dv-hint" data-hint></div><div class="dv-wrap" data-doc></div></div>');
-    var state = { editing: false, data: null };
-    var m = A.modal({ title: (LABEL[kind] ? LABEL[kind].charAt(0).toUpperCase() + LABEL[kind].slice(1) : 'Document') + ' — view & edit', body: box, wide: true, sticky: true });
-    function draw() {
-      var d = state.data;
-      var bar = $('.dv-bar', box);
-      bar.innerHTML = String(html`${state.editing ? html`<button class="btn primary" type="button" data-v="save">💾 Save changes</button><button class="btn" type="button" data-v="addsec">+ Add a section</button><button class="btn ghost" type="button" data-v="cancel">Cancel</button>`
-        : html`${d.editable ? html`<button class="btn primary" type="button" data-v="edit">✎ Edit texts</button>` : ''}<button class="btn" type="button" data-v="formats">⬇ Download / save as…</button><button class="btn" type="button" data-v="print">🖨 Print</button>${d.editable && Object.keys(d.edits || {}).length ? html`<button class="btn ghost" type="button" data-v="reset">↺ Back to the original</button>` : ''}`}
-        <span class="grow"></span>${Object.keys(d.edits || {}).length ? html`<span class="badge gold">${Object.keys(d.edits).length} text${Object.keys(d.edits).length === 1 ? '' : 's'} changed</span>` : ''}`);
-      $('[data-hint]', box).textContent = state.editing ? 'Click any text with a dotted line and type. Amounts come from your records and do not change here. Save — then every format (PDF, Word, Sheets, the client link…) uses your words.' : '';
-      $('[data-doc]', box).innerHTML = DocHtml.render(d.model, { editable: state.editing });
+  function clone(o) { return JSON.parse(JSON.stringify(o || {})); }
+  function norm(ov) {
+    ov = clone(ov);
+    if (!Array.isArray(ov['-hide'])) ov['-hide'] = [];
+    if (!ov['+para'] || typeof ov['+para'] !== 'object') ov['+para'] = {};
+    if (!Array.isArray(ov['+sections'])) ov['+sections'] = [];
+    return ov;
+  }
+  /** What is sent to the server: empty additions dropped, new sections renumbered in the saved order. */
+  function packed(ov, base) {
+    var out = clone(ov);
+    Object.keys(out['+para'] || {}).forEach(function (k) { out['+para'][k] = out['+para'][k].map(function (t) { return String(t || '').trim(); }).filter(Boolean); if (!out['+para'][k].length) delete out['+para'][k]; });
+    var keep = [], map = {};
+    (out['+sections'] || []).forEach(function (x, i) { if (String(x.heading || '').trim() || String(x.text || '').trim()) { map['n' + i] = 'n' + keep.length; keep.push({ heading: String(x.heading || '').trim(), text: String(x.text || '').trim() }); } });
+    out['+sections'] = keep;
+    if (out['~sections']) out['~sections'] = out['~sections'].map(function (id) { return /^n/.test(id) ? map[id] : id; }).filter(Boolean);
+    if (out['~sections'] && base) { // the natural order (originals, then new sections) is not a change
+      var nat = (base.sections || []).map(function (x, i) { return x ? 's' + i : null; }).filter(Boolean).concat(keep.map(function (x, i) { return 'n' + i; }));
+      if (out['~sections'].join() === nat.join()) delete out['~sections'];
     }
-    function load() { if (A.loadScriptFonts) A.loadScriptFonts(); return A.rpc('docs.forEdit', { kind: kind, id: id }).then(function (d) { state.data = d; draw(); }).catch(function (e) { A.fail(e); }); }
+    ['-hide', '+sections', '~sections'].forEach(function (k) { if (Array.isArray(out[k]) && !out[k].length) delete out[k]; });
+    if (out['+para'] && !Object.keys(out['+para']).length) delete out['+para'];
+    return out;
+  }
+  function countChanges(ov) {
+    var n = 0;
+    Object.keys(ov || {}).forEach(function (k) {
+      if (k === '-hide' || k === '+sections') n += (ov[k] || []).length;
+      else if (k === '+para') Object.keys(ov[k] || {}).forEach(function (q) { n += (ov[k][q] || []).filter(function (t) { return String(t).trim(); }).length; });
+      else if (k !== '~sections') n++;
+    });
+    return n;
+  }
+  var STYLES = [['classic', 'Classic — navy band'], ['brand', 'Brand colours'], ['minimal', 'Minimal — light header']];
+
+  /**
+   * The document studio: the document exactly as the client sees it. Team members who may edit can click any
+   * text and type, remove any part (✕, and bring it back), add paragraphs and sections anywhere, move sections,
+   * and change the design of this one document. Save → every format (PDF, Word, Sheets, Slides, HTML, the
+   * client link) uses it. Amounts come from the records and never change here.
+   */
+  A.docView = function (kind, id, opts) {
+    opts = opts || {};
+    var box = el('<div class="studio"><div class="dv-bar"></div><div class="dv-design" hidden></div><div class="dv-hint" data-hint></div><div class="dv-wrap" data-doc></div></div>');
+    var state = { editing: false, data: null, ov: null, saved: '{}', clean: false };
+    var m = A.modal({ title: (LABEL[kind] ? LABEL[kind].charAt(0).toUpperCase() + LABEL[kind].slice(1) : 'Document'), body: box, wide: true, sticky: true });
+    var root = function () { return $('[data-doc]', box); };
+    function dirty() { return JSON.stringify(packed(state.ov || {}, state.data && state.data.base)) !== state.saved; }
+    /** Before asking "is anything unsaved?", take in what was typed (never during a re-draw: the page is the old one then). */
+    function typedDirty() { if (state.editing && !state.clean) collect(); return state.editing && dirty(); }
+    /** The order of the sections as the editor has it (also in the clean view, where the page has no markers). */
+    function currentOrder() { return DocHtml.applyOverrides(state.data.base, state.ov, { annotate: true }).sections.map(function (x) { return x._id; }); }
+
+    /** Everything typed so far goes into state.ov (before any re-draw). */
+    function collect() {
+      if (!state.editing || !state.ov) return;
+      var ov = state.ov, d = state.data;
+      $$('[data-k]', root()).forEach(function (node) {
+        var k = node.getAttribute('data-k'), val = readEditable(node), mm;
+        if ((mm = /^\+para\.(sections\.\d+)\.(\d+)$/.exec(k))) { if (ov['+para'][mm[1]]) ov['+para'][mm[1]][+mm[2]] = val; return; }
+        if ((mm = /^\+sections\.(\d+)\.(heading|text)$/.exec(k))) { if (ov['+sections'][+mm[1]]) ov['+sections'][+mm[1]][mm[2]] = val; return; }
+        if (val === node.getAttribute('data-init')) return; // not touched (also keeps texts that are made, like the footer)
+        var was = getPath(d.base, k);
+        if (String(was === undefined || was === null ? '' : was).trim() === val) delete ov[k]; else ov[k] = val;
+      });
+      var ids = $$('[data-sec]', root()).map(function (n) { return n.getAttribute('data-sec'); });
+      if (ids.length) ov['~sections'] = ids;
+    }
+
+    function draw(focusSel) {
+      var d = state.data;
+      var ed = state.editing && !state.clean;
+      var n = countChanges(state.editing ? state.ov : d.edits), unsaved = state.editing && dirty();
+      $('.dv-bar', box).innerHTML = String(html`${state.editing ? html`<button class="btn primary" type="button" data-v="save">💾 Save${unsaved ? ' *' : ''}</button>
+          <button class="btn" type="button" data-v="design">🎨 Design</button>
+          <button class="btn" type="button" data-v="addsec">＋ Section</button>
+          <button class="btn ghost" type="button" data-v="clean">${state.clean ? '✎ Back to editing' : '👁 Clean view'}</button>
+          ${unsaved ? html`<button class="btn ghost" type="button" data-v="undo">↶ Undo unsaved</button>` : ''}`
+        : html`${d.editable ? html`<button class="btn primary" type="button" data-v="edit">✎ Edit</button>` : ''}`}
+        <button class="btn" type="button" data-v="pdf">📄 PDF</button><button class="btn" type="button" data-v="formats">⬇ All formats…</button><button class="btn" type="button" data-v="print">🖨 Print</button>
+        ${d.editable && countChanges(d.edits) ? html`<button class="btn ghost" type="button" data-v="reset">↺ Original</button>` : ''}
+        <span class="grow"></span>${unsaved ? html`<span class="badge warn">Not saved yet</span>` : n ? html`<span class="badge gold">${n} change${n === 1 ? '' : 's'} saved</span>` : ''}`);
+      $('[data-hint]', box).innerHTML = ed ? 'Click any text and type (Ctrl+S saves). Hover a part for <b>✕</b> (remove), <b>↑ ↓</b> (move) and <b>＋ Paragraph</b>; <b>＋ New section here</b> appears between sections. Amounts and items come from your records — change them with <b>Edit</b> on the document itself.' : '';
+      var model = state.editing ? DocHtml.applyOverrides(d.base, state.ov, { annotate: !state.clean }) : d.model;
+      root().innerHTML = DocHtml.render(model, { editable: ed });
+      $$('[data-k]', root()).forEach(function (node) { node.setAttribute('data-init', readEditable(node)); });
+      if (focusSel) { var f = $(focusSel, root()); if (f) { f.focus(); try { var r = document.createRange(); r.selectNodeContents(f); var s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); } catch (e) { /* fine */ } f.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
+    }
+    function startEditing() { state.editing = true; state.clean = false; state.ov = norm(state.data.edits); state.saved = JSON.stringify(packed(state.ov, state.data.base)); draw(); }
+    function load() {
+      if (A.loadScriptFonts) A.loadScriptFonts();
+      return A.rpc('docs.forEdit', { kind: kind, id: id }).then(function (d) {
+        state.data = d;
+        var t = (d.model && d.model.title) || ''; if (t) $('.mh h2', m.el).textContent = t.charAt(0) + t.slice(1).toLowerCase() + (d.model.meta && d.model.meta[0] && d.model.meta[0].value ? ' · ' + d.model.meta[0].value : '');
+        if (d.editable && opts.edit !== false) startEditing(); else draw();
+      }).catch(function (e) { A.fail(e); });
+    }
+    function designPanel() {
+      var p = $('.dv-design', box), t = DocHtml.applyOverrides(state.data.base, state.ov, { annotate: true }).theme || {};
+      p.hidden = !p.hidden;
+      if (p.hidden) return;
+      p.innerHTML = String(html`<div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end">
+        <label class="field" style="min-width:210px"><span>Style</span><select data-d="style">${STYLES.map(function (x) { return html`<option value="${x[0]}" ${t.style === x[0] ? 'selected' : ''}>${x[1]}</option>`; })}</select></label>
+        <label class="field"><span>Main colour</span><input type="color" data-d="primary" value="${t.primary || '#1C2A5A'}" style="width:64px;height:38px;padding:2px"></label>
+        <label class="field"><span>Accent colour</span><input type="color" data-d="accent" value="${t.accent || '#C9A13B'}" style="width:64px;height:38px;padding:2px"></label>
+        <button class="btn sm" type="button" data-d="reset">Company design</button>
+        <span class="tiny muted">Only for this document. The company design is in Settings → Documents.</span></div>`);
+      $$('[data-d]', p).forEach(function (x) {
+        var ev = x.tagName === 'BUTTON' ? 'click' : 'input';
+        x.addEventListener(ev, function () {
+          collect();
+          if (x.dataset.d === 'reset') { ['theme.style', 'theme.primary', 'theme.accent'].forEach(function (k) { delete state.ov[k]; }); p.hidden = true; designPanel(); }
+          else state.ov['theme.' + x.dataset.d] = x.value;
+          draw();
+        });
+      });
+    }
+    function sectionIdOf(btn) { var blk = btn.closest('[data-b]'); var sec = blk && blk.querySelector('[data-sec]'); return sec ? sec.getAttribute('data-sec') : ''; }
+
     box.addEventListener('click', function (e) {
+      var act = e.target.closest('[data-act]');
+      if (act && state.editing) {
+        e.preventDefault();
+        collect();
+        var ov = state.ov, a = act.getAttribute('data-act'), blk = act.closest('[data-b]');
+        var key = act.getAttribute('data-key') || (blk && blk.getAttribute('data-b'));
+        var focus = null;
+        if (a === 'hide' && key) { if (ov['-hide'].indexOf(key) < 0) ov['-hide'].push(key); }
+        if (a === 'show' && key) ov['-hide'] = ov['-hide'].filter(function (k) { return k !== key; });
+        if (a === 'drop' && key) {
+          var mm = /^\+para\.(sections\.\d+)\.(\d+)$/.exec(key), m2 = /^\+sections\.(\d+)$/.exec(key);
+          if (mm && ov['+para'][mm[1]]) ov['+para'][mm[1]].splice(+mm[2], 1);
+          if (m2) {
+            var gone = +m2[1];
+            ov['+sections'].splice(gone, 1);
+            ov['~sections'] = (ov['~sections'] || []).filter(function (x) { return x !== 'n' + gone; }).map(function (x) { var q = /^n(\d+)$/.exec(x); return q && +q[1] > gone ? 'n' + (+q[1] - 1) : x; });
+          }
+        }
+        if (a === 'up' || a === 'down') {
+          var ids = ov['~sections'] || [], sid = sectionIdOf(act), i = ids.indexOf(sid), j = a === 'up' ? i - 1 : i + 1;
+          if (i >= 0 && j >= 0 && j < ids.length) { ids[i] = ids[j]; ids[j] = sid; }
+        }
+        if (a === 'addp' && key) {
+          var list = ov['+para'][key] = ov['+para'][key] || [];
+          list.push('');
+          focus = '[data-k="+para.' + key + '.' + (list.length - 1) + '"]';
+        }
+        if (a === 'addsec') {
+          ov['+sections'].push({ heading: 'New section', text: '' });
+          var nid = 'n' + (ov['+sections'].length - 1), after = act.getAttribute('data-after') || '';
+          var order = (ov['~sections'] || []).filter(function (x) { return x !== nid; });
+          var at = after ? order.indexOf(after) + 1 : 0;
+          order.splice(at, 0, nid); ov['~sections'] = order;
+          focus = '[data-k="+sections.' + (ov['+sections'].length - 1) + '.heading"]';
+        }
+        draw(focus);
+        return;
+      }
       var b = e.target.closest('[data-v]'); if (!b) return;
       var v = b.getAttribute('data-v'), d = state.data;
-      if (v === 'edit') { state.editing = true; draw(); }
-      if (v === 'cancel') { state.editing = false; draw(); }
-      if (v === 'formats') A.docMenu(kind, id);
-      if (v === 'print') { var w = window.open('', '_blank'); if (w) { w.document.write('<!DOCTYPE html><html><head><title>' + A.esc(d.fileName || 'Document') + '</title></head><body style="margin:0">' + DocHtml.render(d.model, {}) + '</body></html>'); w.document.close(); setTimeout(function () { w.print(); }, 600); } }
-      if (v === 'reset') { if (!confirm('Put every text back to the original?')) return; A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: {} }).then(function (r) { state.data = r; A.toast('Back to the original.'); draw(); }).catch(A.fail); }
-      if (v === 'addsec') {
-        var host = $('[data-doc] .body', box) || $('[data-doc]', box);
-        var sec = el('<div class="sec" data-added="1"><h3 contenteditable="true" style="outline:1px dashed #1f6f9c">New section title</h3><p contenteditable="true" style="outline:1px dashed #1f6f9c;min-height:40px">Write here…</p></div>');
-        host.appendChild(sec); sec.querySelector('h3').focus();
+      if (v === 'edit') startEditing();
+      if (v === 'clean') { collect(); state.clean = !state.clean; draw(); }
+      if (v === 'undo') { if (confirm('Forget the changes you have not saved?')) { state.ov = norm(state.data.edits); draw(); } }
+      if (v === 'design') { collect(); designPanel(); }
+      if (v === 'addsec') { collect(); var ids2 = currentOrder(); state.clean = false; state.ov['+sections'].push({ heading: 'New section', text: '' }); state.ov['~sections'] = ids2.concat(['n' + (state.ov['+sections'].length - 1)]); draw('[data-k="+sections.' + (state.ov['+sections'].length - 1) + '.heading"]'); }
+      if (v === 'formats') { if (typedDirty()) { A.toast('Save first, so every format has your changes.'); return; } A.docMenu(kind, id); }
+      if (v === 'pdf') { if (typedDirty()) { A.toast('Save first, so the PDF has your changes.'); return; } b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (f) { A.previewPdf(f); }).catch(A.fail).then(function () { b.disabled = false; }); }
+      if (v === 'print') {
+        if (state.editing) collect();
+        var pm = state.editing ? DocHtml.applyOverrides(d.base, state.ov) : d.model;
+        var w = window.open('', '_blank'); if (w) { w.document.write(DocHtml.render(pm, { standalone: true, title: d.fileName || 'Document' })); w.document.close(); setTimeout(function () { w.print(); }, 700); }
       }
+      if (v === 'reset') { if (!confirm('Put the whole document back to the original (texts, removed parts, added sections, design)?')) return; A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: {} }).then(function (r) { state.data = r; A.toast('Back to the original.'); startEditing(); }).catch(A.fail); }
       if (v === 'save') {
-        var ov = {}, added = [];
-        $$('[data-doc] [data-k]', box).forEach(function (node) {
-          var k = node.getAttribute('data-k');
-          var mm = k.match(/^sections\.(\d+)\./);
-          if (mm && d.model.sections[+mm[1]] && d.model.sections[+mm[1]]._added) return; // collected below
-          var val = readEditable(node), was = getPath(d.base, k);
-          if (String(was === undefined ? '' : was).trim() !== val) ov[k] = val;
-        });
-        // sections added earlier (kept) and new ones
-        (d.model.sections || []).forEach(function (s, i) {
-          if (!s._added) return;
-          var hN = $('[data-doc] [data-k="sections.' + i + '.heading"]', box);
-          var ps = $$('[data-doc] [data-k^="sections.' + i + '.paragraphs."]', box).map(function (n) { return n.innerText.trim(); }).filter(Boolean);
-          added.push({ heading: hN ? hN.innerText.trim() : s.heading, text: ps.join('\n\n') });
-        });
-        $$('[data-doc] [data-added]', box).forEach(function (sec) { var hh = sec.querySelector('h3').innerText.trim(), tt = sec.querySelector('p').innerText.trim(); if ((hh && hh !== 'New section title') || (tt && tt !== 'Write here…')) added.push({ heading: hh === 'New section title' ? '' : hh, text: tt === 'Write here…' ? '' : tt }); });
-        if (added.length) ov['+sections'] = added;
+        collect();
+        var out = packed(state.ov, d.base);
         b.disabled = true;
-        A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: ov }).then(function (r) { state.data = r; state.editing = false; A.toast(Object.keys(ov).length ? 'Saved. Every format now uses your words.' : 'No changes.'); draw(); }).catch(function (e2) { b.disabled = false; A.fail(e2); });
+        A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: out }).then(function (r) {
+          state.data = r; var n2 = countChanges(r.edits);
+          A.toast(n2 ? 'Saved. Every format now uses this version.' : 'Saved — this is the original document.');
+          startEditing();
+        }).catch(function (e2) { b.disabled = false; A.fail(e2); });
       }
     });
+    // closing with unsaved changes asks first (× and Escape)
+    $('.mh button', m.el).onclick = function () { if (typedDirty() && !confirm('Close without saving your changes?')) return; m.close(null); };
+    function onEsc(ev) {
+      if (!document.body.contains(box)) { document.removeEventListener('keydown', onEsc, true); return; }
+      if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'S') && state.editing) { ev.preventDefault(); var sv = $('[data-v=save]', box); if (sv && !sv.disabled) sv.click(); return; }
+      if (ev.key === 'Escape' && typedDirty()) { ev.stopImmediatePropagation(); ev.preventDefault(); if (confirm('Close without saving your changes?')) m.close(null); }
+    }
+    document.addEventListener('keydown', onEsc, true);
     load();
     return m;
   };
+
+  // Every PDF button of a document (for team members) opens the studio; the plain PDF is one click away in it.
+  (function () {
+    var DOCS = {
+      'docs.pdf': function (a) { return { kind: a.kind, id: a.id }; },
+      'invoices.pdf': function (a) { return { kind: 'invoice', id: a.id }; },
+      'reports.receiptPdf': function (a) { return { kind: 'receipt', id: a.payment_id }; },
+      'reports.voucherPdf': function (a) { return { kind: 'voucher', id: a.expense_id }; },
+      'reports.statementPdf': function (a) { return { kind: 'statement', id: a.client_id }; }
+    };
+    var rpc0 = A.rpc;
+    A.rpc = function (method, args, o) {
+      var p = rpc0.apply(this, arguments);
+      if (!DOCS[method] || !(A.can && A.can('viewer'))) return p;
+      return p.then(function (f) { if (f && typeof f === 'object' && f.base64) { var x = DOCS[method](args || {}); if (x.id) Object.defineProperty(f, '_doc', { value: x, enumerable: false }); } return f; });
+    };
+    var dl0 = A.download;
+    A.download = function (file, o) {
+      if (file && file._doc && !(o && o.direct) && localStorage.getItem('el_pdf_direct') !== '1') return A.docView(file._doc.kind, file._doc.id);
+      return dl0.apply(this, arguments);
+    };
+  })();
 
   // ------------------------------------------------------------------ buttons on the pages
   (function () {
@@ -31938,7 +32699,7 @@ var DocHtml = (function () {
         var pdfBtn = v.querySelector('[data-x=pdf]'); if (!pdfBtn || v.querySelector('[data-dv]')) return;
         A.rpc('invoices.get', { id: ctx.arg }).then(function (inv) {
           var kind = inv.kind;
-          var b1 = el('<button class="btn" type="button" data-dv>👁 View &amp; edit</button>'), b2 = el('<button class="btn" type="button">⬇ All formats…</button>');
+          var b1 = el('<button class="btn primary" type="button" data-dv>✎ View &amp; edit</button>'), b2 = el('<button class="btn" type="button">⬇ All formats…</button>');
           b1.onclick = function () { A.docView(kind, inv.id); };
           b2.onclick = function () { A.docMenu(kind, inv.id); };
           pdfBtn.parentNode.insertBefore(b2, pdfBtn.nextSibling); pdfBtn.parentNode.insertBefore(b1, pdfBtn.nextSibling);
@@ -31967,7 +32728,7 @@ var DocHtml = (function () {
       A.rpc('auth.viewAs', { user_id: u.id }).then(function (r) {
         try { sessionStorage.setItem(OWNER_KEY, S.token); } catch (e) { /* private mode */ }
         A.clearCache();
-        A.afterLogin({ token: r.token, user: r.user || {} });
+        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) });
       }).catch(A.fail);
     });
   };
