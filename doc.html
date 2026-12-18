@@ -58,6 +58,7 @@
     body { margin: 0; font: 15px/1.55 Poppins, system-ui, sans-serif; color: var(--ink); background: #edf5f9; }
     .wrap { max-width: 760px; margin: 0 auto; padding: 20px 14px 60px; }
     .doc { background: #fff; border-radius: 18px; box-shadow: 0 10px 30px rgba(26,69,114,.1); overflow: hidden; position: relative; }
+    .mdoc { background: transparent; box-shadow: none; } .mdoc .page { margin: 0 auto 12px; max-width: none; }
     .doc .wm { position: absolute; left: 50%; top: 52%; width: 56%; max-width: 380px; transform: translate(-50%, -50%); pointer-events: none; z-index: 1; }
     .band { background: var(--navy); color: #fff; padding: 22px 24px; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center; }
     .band h1 { margin: 0; font-size: 26px; letter-spacing: .02em; }
@@ -82,6 +83,10 @@
     .total b { font-size: 24px; }
     .row2 { display: flex; justify-content: space-between; padding: 6px 24px; font-size: 14px; }
     .box { background: var(--tint); border-left: 3px solid var(--gold); margin: 10px 24px; padding: 14px 16px; border-radius: 4px; font-size: 14px; }
+    .paybox { margin: 12px 24px; padding: 16px 18px; border-radius: 14px; border: 1.5px solid #cfe2ec; background: linear-gradient(180deg, #f7fbfd, #fff); }
+    .paybox h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: .08em; color: #0b4f73; }
+    .paybox input { font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid #cfe2ec; width: 200px; margin-top: 4px; }
+    .btn.bkash { background: #e2136e; border-color: #e2136e; color: #fff; }
     .box h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: .08em; color: #8a6a14; }
     .actions { display: flex; gap: 10px; flex-wrap: wrap; padding: 18px 24px 24px; }
     .btn { appearance: none; border: 1px solid #cfe2ec; background: #fff; color: var(--ink); font: 600 15px Poppins, sans-serif; border-radius: 12px; padding: 12px 18px; cursor: pointer; text-decoration: none; display: inline-flex; gap: 8px; align-items: center; }
@@ -164,6 +169,14 @@
         if (isInv && doc.balanceRaw > 0 && doc.paid !== 'Tk. 0') h += '<div class="row2"><span>Paid</span><b>' + esc(doc.paid) + '</b></div><div class="row2"><span>Balance due</span><b style="color:var(--bad)">' + esc(doc.balance) + '</b></div>';
         if (isRcp || doc.state === 'paid') h += '<div class="sec"><span class="stamp">PAID</span></div>';
         if (d.payment && d.payment.length) h += '<div class="box"><h3>HOW TO PAY</h3>' + d.payment.map(function (r) { return '<div>' + (r[0] ? '<b>' + esc(r[0]) + ':</b> ' : '') + esc(r[1]) + '</div>'; }).join('') + '</div>';
+        if (d.html) h = '<div class="doc mdoc">' + d.html; // the same document as the PDF, with the agency's edits
+        if (d.payOnline) { // v2.2: pay online with bKash or SSLCommerz
+          var po = d.payOnline;
+          h += '<div class="paybox" id="payBox"><h3>PAY ONLINE NOW</h3><div class="muted">Balance due: <b>' + esc(po.balance) + '</b>. Safe checkout — your receipt comes right after.</div>' +
+            (po.allowPartial ? '<p><label class="muted">Amount to pay now (taka, leave empty for the full balance)<br><input type="number" id="payAmt" min="10" step="1" inputmode="decimal" placeholder="Full balance"></label></p>' : '') +
+            '<div class="actions" style="padding:10px 0 0">' + (po.bkash ? '<button class="btn bkash" data-pay="bkash">Pay with bKash</button>' : '') + (po.ssl ? '<button class="btn primary" data-pay="ssl">💳 Card / mobile banking</button>' : '') + '</div>' +
+            '<div id="payMsg"></div>' + (po.sandbox ? '<div class="muted" style="font-size:12px;margin-top:6px">Test mode — no real money moves.</div>' : '') + '</div>';
+        }
         h += '<div class="actions"><button class="btn primary" id="dl">⬇ Download PDF</button>' + (d.company.phone ? '<a class="btn" href="https://wa.me/' + esc(String(d.company.phone).replace(/\D/g, '')) + '" target="_blank" rel="noopener">💬 WhatsApp us</a>' : '') + '</div></div>';
         if (d.accepted) h += '<div class="card"><div class="ok">✅ Accepted and signed by ' + esc(d.accepted.name) + ' on ' + esc(day(d.accepted.at)) + '. Thank you!</div></div>';
         else if (d.canAccept) h += '<div class="card" id="acc"><h2>Accept & sign</h2><div class="muted">Type your full name and sign below. This is your online signature on ' + esc(doc.number) + '.</div>' +
@@ -173,6 +186,16 @@
           '<div class="actions" style="padding:0"><button class="btn gold" id="acceptBtn">✍ Accept & sign</button><button class="btn" id="declineBtn">Decline</button></div><div id="accMsg"></div></div>';
         h += '<div class="foot">Sent securely by ' + esc(d.company.name) + ' · Everstone CRM</div>';
         app.innerHTML = h;
+        Array.prototype.forEach.call(document.querySelectorAll('[data-pay]'), function (b) {
+          b.onclick = function () {
+            var msg = document.getElementById('payMsg'), amt = document.getElementById('payAmt');
+            b.disabled = true; msg.innerHTML = '<div class="muted">Opening the secure checkout…</div>';
+            call('share.pay', { gateway: b.getAttribute('data-pay'), amount: amt && amt.value ? amt.value : undefined }).then(function (r) {
+              msg.innerHTML = '<p><a class="btn primary" target="_top" href="' + esc(r.url) + '">Continue to ' + (r.gateway === 'bkash' ? 'bKash' : 'the secure checkout') + ' → (' + esc(r.amount) + ')</a></p>';
+              try { window.top.location.href = r.url; } catch (e) { /* the button above works everywhere */ }
+            }).catch(function (e) { b.disabled = false; msg.innerHTML = '<div class="bad" style="color:var(--bad);margin-top:8px">' + esc(e.message) + '</div>'; });
+          };
+        });
         document.getElementById('dl').onclick = function () {
           var b = this; b.disabled = true; b.textContent = 'Preparing PDF…';
           call('share.pdf').then(function (f) {

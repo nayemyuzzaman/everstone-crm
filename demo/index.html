@@ -3378,9 +3378,9 @@ var DB = (function () {
  * One document model (Documents.model: invoice, quotation, agreement, proposal, receipt, voucher, salary slip,
  * statement) feeds every format, so they all say the same thing and need no editing afterwards:
  *   pdf      (docs.js)                       html     one self-contained page with its open fonts (dochtml.html)
- *   gdoc     a Google Doc in Drive            docx     Word, exported by Google from that Doc
+ *   docx     Word (ooxml.js)                  gdoc     that Word file, converted to a Google Doc by Drive
  *   gsheet   a Google Sheet in Drive          xlsx     Excel, exported by Google      csv   the table rows
- *   gslides  Google Slides in Drive           pptx     PowerPoint, exported by Google
+ *   pptx     PowerPoint (ooxml.js)            gslides  that file, converted to Google Slides by Drive
  *   drive    the PDF saved in Drive
  * Files go to Drive \u2192 Everstone CRM \u2192 <company> \u2192 Documents. share = anyone with the link can view.
  * Fonts: Poppins (and Great Vibes for typed signatures) \u2014 open Google Fonts, known by Docs, Sheets and Slides.
@@ -3397,6 +3397,7 @@ var DocExport = (function () {
   var TABLE = { invoice: 'Invoices', quote: 'Invoices', quotation: 'Invoices', agreement: 'Invoices', proposal: 'Invoices', receipt: 'Payments', voucher: 'Expenses', salary: 'Expenses', statement: 'Clients' };
   var MIME = { html: 'text/html', pdf: 'application/pdf', csv: 'text/csv', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+  var DOWNLOADS = ['pdf', 'html', 'csv', 'docx', 'pptx']; // made on the server and downloaded \u2014 nothing is saved in Drive
   function str(v, n) { return String(v === null || v === undefined ? '' : v).slice(0, n || 5000); }
   function has(v) { return v !== undefined && v !== null && String(v).trim() !== ''; }
   function arr(v) { return Array.isArray(v) ? v : []; }
@@ -3560,86 +3561,24 @@ var DocExport = (function () {
     return { head: cols.map(function (c) { return String(c.label || ''); }), rows: arr(t.rows).map(function (r) { return r._group ? [String(r._group).toUpperCase()].concat(cols.slice(1).map(function () { return ''; })) : cols.map(function (c) { var v = str(r[c.key], 300); return /^\\s*[\\u2713\\u2714]\\s*$/.test(v) ? '\u2713' : v; }); }), groups: arr(t.rows).map(function (r) { return !!r._group; }), hi: typeof t.highlight === 'number' ? t.highlight : -1 };
   }
 
-  // ------------------------------------------------------------------ Google Docs
-  function toDoc(ctx, m, name) {
-    var C = colors(m), co = m.company || {};
-    var doc = DocumentApp.create(name);
-    var body = doc.getBody();
-    body.setMarginTop(30).setMarginBottom(30).setMarginLeft(40).setMarginRight(40);
-    var base = {}; base[DocumentApp.Attribute.FONT_FAMILY] = 'Poppins'; base[DocumentApp.Attribute.FONT_SIZE] = 10; base[DocumentApp.Attribute.FOREGROUND_COLOR] = C.text;
-    body.setAttributes(base);
-    var style = function (el, o) { var a = {}; a[DocumentApp.Attribute.FONT_FAMILY] = o.font || 'Poppins'; if (o.size) a[DocumentApp.Attribute.FONT_SIZE] = o.size; if (o.color) a[DocumentApp.Attribute.FOREGROUND_COLOR] = o.color; if (o.bold !== undefined) a[DocumentApp.Attribute.BOLD] = o.bold; if (o.italic !== undefined) a[DocumentApp.Attribute.ITALIC] = o.italic; el.setAttributes(a); return el; };
-    var cellStyle = function (cell, bg, color, bold, size) { if (bg) cell.setBackgroundColor(bg); cell.setPaddingTop(5).setPaddingBottom(5).setPaddingLeft(7).setPaddingRight(7); style(cell, { color: color || C.text, bold: !!bold, size: size || 9.5 }); return cell; };
-    // the band: title on the left, company on the right
-    var band = body.appendTable([[(m.title || 'DOCUMENT') + (has(m.subtitle) ? '\\n' + m.subtitle : ''), [co.name, co.website, co.email, co.phone].filter(has).join('\\n')]]);
-    band.setBorderWidth(0);
-    var l = band.getRow(0).getCell(0), r = band.getRow(0).getCell(1);
-    cellStyle(l, C.primary, '#FFFFFF', true, 20); cellStyle(r, C.primary, '#FFFFFF', false, 9);
-    r.getChild(0).asParagraph().setAlignment(DocumentApp.HorizontalAlignment.RIGHT);
-    var logo = imageBlob(co.logo, 'logo');
-    if (logo) { try { var img = r.insertImage(0, logo); var w = 90, ratio = img.getHeight() / Math.max(1, img.getWidth()); img.setWidth(w).setHeight(Math.round(w * ratio)); } catch (e) { /* logo is optional */ } }
-    // details row
-    var meta = arr(m.meta).filter(Boolean);
-    if (meta.length) {
-      var mt = body.appendTable([meta.map(function (c) { return String(c.label || ''); }), meta.map(function (c) { return String(c.value || ''); })]);
-      mt.setBorderColor(C.accent);
-      meta.forEach(function (c, i) { cellStyle(mt.getRow(0).getCell(i), c.highlight ? C.tint : null, C.muted, true, 7.5); cellStyle(mt.getRow(1).getCell(i), c.highlight ? C.tint : null, C.ink, true, 10.5); });
-    }
-    var parties = arr(m.parties).filter(Boolean);
-    if (parties.length) {
-      var pt = body.appendTable([parties.map(function (p) { return [String(p.label || ''), p.name || ''].concat(arr(p.lines)).join('\\n'); })]);
-      pt.setBorderWidth(0);
-      parties.forEach(function (p, i) { cellStyle(pt.getRow(0).getCell(i), C.soft, C.text, false, 9); });
-    }
-    blocks(m).forEach(function (b) {
-      if (b.t === 'h') style(body.appendParagraph(b.v).setHeading(DocumentApp.ParagraphHeading.HEADING2), { color: C.primary, bold: true, size: 13 });
-      else if (b.t === 'p') style(body.appendParagraph(b.v), { size: 10 });
-      else if (b.t === 'li') style(body.appendListItem(b.v).setGlyphType(DocumentApp.GlyphType.BULLET), { size: 10 });
-      else if (b.t === 'clause') { var cp = body.appendParagraph(b.n + ' ' + b.title + ' \u2014 ' + b.v); style(cp, { size: 10 }); try { cp.editAsText().setBold(0, (b.n + ' ' + b.title).length, true); } catch (e) { /* plain */ } }
-      else if (b.t === 'kv') { var kt = body.appendTable(b.rows.map(function (x) { return [String(x[0] || ''), String(x[1] || '')]; })); kt.setBorderColor('#E3E8EF'); b.rows.forEach(function (x, i) { cellStyle(kt.getRow(i).getCell(0), C.soft, C.ink, true); cellStyle(kt.getRow(i).getCell(1), null, C.text); }); }
-      else if (b.t === 'items') {
-        var it = itemRows(m);
-        var tt = body.appendTable([it.head].concat(it.rows));
-        tt.setBorderColor('#E3E8EF');
-        it.head.forEach(function (h, i) { cellStyle(tt.getRow(0).getCell(i), C.primary, '#FFFFFF', true, 8); });
-        it.rows.forEach(function (row, ri) { row.forEach(function (v, ci) { cellStyle(tt.getRow(ri + 1).getCell(ci), ri % 2 ? '#FAFBFD' : null, ci === 0 ? C.ink : C.text, ci === 0); }); });
-      } else if (b.t === 'totals') {
-        var tl = totalLines(m);
-        if (tl.length) { var tot = body.appendTable(tl.map(function (x) { return [String(x[0] || ''), String(x[1] || '')]; })); tot.setBorderWidth(0); tl.forEach(function (x, i) { var last = i === tl.length - 1; cellStyle(tot.getRow(i).getCell(0), last ? C.primary : null, last ? C.accent : C.text, x[2]); cellStyle(tot.getRow(i).getCell(1), last ? C.primary : null, last ? '#FFFFFF' : C.ink, true, last ? 13 : 10); tot.getRow(i).getCell(1).getChild(0).asParagraph().setAlignment(DocumentApp.HorizontalAlignment.RIGHT); }); }
-      } else if (b.t === 'box') {
-        var bx = b.box, lines = [];
-        if (has(bx.title)) lines.push(String(bx.title));
-        arr(bx.rows).forEach(function (x) { lines.push((has(x[0]) ? x[0] + ': ' : '') + (x[1] || '')); });
-        arr(bx.ticks).forEach(function (x) { lines.push('\u2713 ' + String(x).replace(/^[\\s\\u2713\\u2714]+/, '')); });
-        arr(bx.text).forEach(function (x) { lines.push(String(x)); });
-        if (has(bx.closing)) lines.push(String(bx.closing));
-        var bt = body.appendTable([[lines.join('\\n')]]); bt.setBorderWidth(0);
-        cellStyle(bt.getRow(0).getCell(0), bx.tone === 'gold' ? C.tint : bx.tone === 'green' ? '#E6F4EC' : bx.tone === 'red' ? '#FBEAE8' : C.soft, C.text, false, 9.5);
-      } else if (b.t === 'table') {
-        var td = tableData(b.table);
-        var st = body.appendTable([td.head].concat(td.rows)); st.setBorderColor('#E3E8EF');
-        td.head.forEach(function (h, i) { cellStyle(st.getRow(0).getCell(i), i === td.hi ? C.accent : C.primary, i === td.hi ? C.primary : '#FFFFFF', true, 7.5); });
-        td.rows.forEach(function (row, ri) { row.forEach(function (v, ci) { cellStyle(st.getRow(ri + 1).getCell(ci), td.groups[ri] ? C.soft : ci === td.hi ? C.tint : null, v === '\u2713' ? '#0D6B47' : td.groups[ri] ? C.primary : C.text, td.groups[ri] || ci === td.hi || v === '\u2713', 8.5); }); });
-      }
+  // ------------------------------------------------------------------ Google Docs and Slides
+  // Word and PowerPoint files are made directly (ooxml.js). Google Docs and Google Slides are those files, converted
+  // by Google Drive on upload \u2014 this needs only the Drive permission the app already has.
+  function driveImport(ctx, bytes, name, srcMime, target, share) {
+    var fd = folder(ctx);
+    var meta = { name: name, mimeType: target };
+    if (fd) meta.parents = [fd.getId()];
+    var bd = 'everstone' + Date.now();
+    var head = Ooxml.utf8('--' + bd + '\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n' + JSON.stringify(meta) + '\\r\\n--' + bd + '\\r\\nContent-Type: ' + srcMime + '\\r\\n\\r\\n');
+    var tail = Ooxml.utf8('\\r\\n--' + bd + '--');
+    var r = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink', {
+      method: 'post', contentType: 'multipart/related; boundary=' + bd, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+      payload: Ooxml.signed(head.concat(bytes, tail)), muteHttpExceptions: true
     });
-    // signatures
-    var sg = arr(m.signatures).filter(Boolean);
-    if (sg.length) {
-      body.appendParagraph('');
-      var sgt = body.appendTable([sg.map(function (s) { return [s.label || '', '', '_______________________', s.name || '', s.title || '', s.date || ''].join('\\n'); })]);
-      sgt.setBorderWidth(0);
-      sg.forEach(function (s, i) {
-        var cell = sgt.getRow(0).getCell(i); cellStyle(cell, C.soft, C.ink, false, 9);
-        var sb = imageBlob(s.image, 'signature');
-        if (sb) { try { var si = cell.insertImage(1, sb); var ww = 140, rr = si.getHeight() / Math.max(1, si.getWidth()); si.setWidth(ww).setHeight(Math.round(ww * rr)); } catch (e) { /* optional */ } }
-        else if (s.typed && has(s.typed.text)) { try { var tp = cell.insertParagraph(1, s.typed.text); style(tp, { font: 'Great Vibes', size: 22, color: C.primary }); } catch (e) { /* optional */ } }
-      });
-    }
-    if (has(m.note)) style(body.appendParagraph(m.note), { size: 8, color: C.muted, italic: true }).setAlignment(DocumentApp.HorizontalAlignment.CENTER);
-    if (m.qr && has(m.qr.text)) style(body.appendParagraph((m.qr.caption || 'View online') + ': ' + m.qr.text), { size: 8, color: C.muted });
-    try { var footer = doc.addFooter(); style(footer.appendParagraph(footText(m, co)), { size: 7.5, color: C.muted }); } catch (e) { /* footer optional */ }
-    doc.saveAndClose();
-    return doc;
+    var j = {}; try { j = JSON.parse(r.getContentText()); } catch (e) { j = {}; }
+    if (r.getResponseCode() >= 300 || !j.id) throw new Error('Google Drive could not make the file (' + r.getResponseCode() + '). The Word / PowerPoint download works without Drive.');
+    if (share) try { DriveApp.getFileById(j.id).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { /* stays private */ }
+    return j;
   }
 
   // ------------------------------------------------------------------ Google Sheets
@@ -3703,85 +3642,6 @@ var DocExport = (function () {
     return '\\ufeff' + lines.join('\\r\\n');
   }
 
-  // ------------------------------------------------------------------ Google Slides
-  function toSlides(ctx, m, name) {
-    var C = colors(m), co = m.company || {};
-    var p = SlidesApp.create(name);
-    var first = p.getSlides()[0];
-    var W = 720, H = 405;
-    var box = function (s, x, y, w, h, color) { var sh = s.insertShape(SlidesApp.ShapeType.RECTANGLE, x, y, w, h); sh.getFill().setSolidFill(color); sh.getBorder().setTransparent(); return sh; };
-    var text = function (s, v, x, y, w, h, o) { var tb = s.insertTextBox(String(v || ''), x, y, w, h); var st = tb.getText().getTextStyle(); st.setFontFamily(o.font || 'Poppins').setFontSize(o.size || 12).setForegroundColor(o.color || C.text).setBold(!!o.bold); if (o.align) tb.getText().getParagraphStyle().setParagraphAlignment(o.align); return tb; };
-    var slide = function (title) {
-      var s = p.appendSlide(SlidesApp.PredefinedLayout.BLANK);
-      box(s, 0, 0, W, 52, C.primary);
-      text(s, title, 28, 10, 520, 34, { size: 18, bold: true, color: '#FFFFFF' });
-      text(s, co.name, 470, 14, 222, 26, { size: 10, bold: true, color: C.accent, align: SlidesApp.ParagraphAlignment.END });
-      box(s, 0, H - 18, W, 18, C.primary);
-      text(s, footText(m, co, true), 28, H - 18, 660, 18, { size: 7, color: '#FFFFFF' });
-      return s;
-    };
-    // cover
-    var cv = p.appendSlide(SlidesApp.PredefinedLayout.BLANK);
-    box(cv, 0, 0, W, H, C.primary); box(cv, 0, H - 8, W, 8, C.accent);
-    var logo = imageBlob(co.logo, 'logo');
-    if (logo) { try { cv.insertImage(logo, 36, 34, 110, 55); } catch (e) { /* optional */ } }
-    text(cv, m.title || 'DOCUMENT', 36, 120, 640, 70, { size: 32, bold: true, color: '#FFFFFF' });
-    if (has(m.subtitle)) text(cv, m.subtitle, 36, 190, 640, 30, { size: 14, color: C.accent });
-    var meta = arr(m.meta).filter(Boolean);
-    text(cv, meta.map(function (c) { return c.label + ':  ' + c.value; }).join('\\n'), 36, 240, 340, 110, { size: 11, color: '#FFFFFF' });
-    var parties = arr(m.parties).filter(Boolean);
-    var forP = parties[parties.length - 1];
-    if (forP) text(cv, [forP.label, forP.name].concat(arr(forP.lines).slice(0, 4)).join('\\n'), 400, 240, 290, 120, { size: 11, color: '#FFFFFF' });
-    // items and totals
-    if (m.table && arr(m.table.columns).length) {
-      var it = itemRows(m), per = 7;
-      for (var i = 0; i < Math.max(1, it.rows.length); i += per) {
-        var s = slide((m.title || 'Items') + (it.rows.length > per ? ' (' + (i / per + 1) + ')' : ''));
-        var rows = it.rows.slice(i, i + per);
-        var tb = s.insertTable(rows.length + 1, it.head.length, 28, 66, 664, 26 * (rows.length + 1));
-        it.head.forEach(function (h, ci) { var c = tb.getCell(0, ci); c.getText().setText(h); c.getText().getTextStyle().setFontFamily('Poppins').setFontSize(9).setBold(true).setForegroundColor('#FFFFFF'); c.getFill().setSolidFill(C.primary); });
-        rows.forEach(function (r, ri) { r.forEach(function (v, ci) { var c = tb.getCell(ri + 1, ci); c.getText().setText(String(v).replace(/\\n/g, ' \u2014 ')); c.getText().getTextStyle().setFontFamily('Poppins').setFontSize(9).setForegroundColor(C.text).setBold(ci === 0); }); });
-        if (i + per >= it.rows.length) { var tl = totalLines(m); if (tl.length) text(s, tl.map(function (x) { return x[0] + ':   ' + x[1]; }).join('\\n'), 400, 300, 292, 80, { size: 12, bold: true, color: C.ink, align: SlidesApp.ParagraphAlignment.END }); }
-      }
-    }
-    // sections, boxes: about 9 lines a slide
-    var cur = null, used = 0, title = m.title || '';
-    var add = function (v, o) { var lines = Math.ceil(String(v).length / 95) + 0.4; if (!cur || used + lines > 11) { cur = slide(title); used = 0; } text(cur, v, 28, 64 + used * 24, 664, Math.max(22, lines * 22), o || { size: 11 }); used += lines; };
-    blocks(m).forEach(function (b) {
-      if (b.t === 'h') { title = b.v; cur = null; }
-      else if (b.t === 'p') add(b.v, { size: 11 });
-      else if (b.t === 'li') add('\u2022  ' + b.v, { size: 11 });
-      else if (b.t === 'clause') add(b.n + ' ' + b.title + ' \u2014 ' + b.v, { size: 10.5 });
-      else if (b.t === 'kv') b.rows.forEach(function (x) { add(x[0] + ':  ' + x[1], { size: 11, bold: true, color: C.ink }); });
-      else if (b.t === 'box') { var bx = b.box; add([bx.title].concat(arr(bx.rows).map(function (x) { return (x[0] ? x[0] + ': ' : '') + x[1]; })).concat(arr(bx.ticks).map(function (x) { return '\u2713 ' + x; })).filter(has).join('\\n'), { size: 10, color: C.ink }); }
-      else if (b.t === 'table') {
-        var td = tableData(b.table), per2 = 8;
-        for (var k = 0; k < td.rows.length; k += per2) {
-          var s2 = slide(title); cur = null;
-          var part = td.rows.slice(k, k + per2);
-          var t2 = s2.insertTable(part.length + 1, td.head.length, 28, 62, 664, 24 * (part.length + 1));
-          td.head.forEach(function (h, ci) { var c = t2.getCell(0, ci); c.getText().setText(h); c.getText().getTextStyle().setFontFamily('Poppins').setFontSize(8).setBold(true).setForegroundColor(ci === td.hi ? C.primary : '#FFFFFF'); c.getFill().setSolidFill(ci === td.hi ? C.accent : C.primary); });
-          part.forEach(function (r, ri) { r.forEach(function (v, ci) { var c = t2.getCell(ri + 1, ci); c.getText().setText(v); c.getText().getTextStyle().setFontFamily('Poppins').setFontSize(8).setForegroundColor(v === '\u2713' ? '#0D6B47' : C.text).setBold(v === '\u2713' || ci === td.hi || td.groups[k + ri]); if (td.groups[k + ri]) c.getFill().setSolidFill(C.soft); else if (ci === td.hi) c.getFill().setSolidFill(C.tint); }); });
-        }
-      }
-    });
-    var sg = arr(m.signatures).filter(Boolean);
-    if (sg.length) {
-      var ss = slide('Signatures');
-      sg.slice(0, 2).forEach(function (sx, i) {
-        var x = 60 + i * 320;
-        box(ss, x, 90, 280, 200, C.soft);
-        text(ss, sx.label || '', x + 14, 100, 252, 24, { size: 10, bold: true, color: C.ink });
-        var img = imageBlob(sx.image, 'signature');
-        if (img) { try { ss.insertImage(img, x + 40, 130, 200, 70); } catch (e) { /* optional */ } } else if (sx.typed && has(sx.typed.text)) text(ss, sx.typed.text, x + 14, 140, 252, 50, { font: 'Great Vibes', size: 28, color: C.primary });
-        text(ss, [sx.name, sx.title, sx.date].filter(has).join('\\n'), x + 14, 215, 252, 70, { size: 10, color: C.ink });
-      });
-    }
-    try { first.remove(); } catch (e) { /* keep it */ }
-    p.saveAndClose();
-    return p;
-  }
-
   // ------------------------------------------------------------------ the one entry point
   function run(ctx, a) {
     var fmt = String(a.format || '').toLowerCase();
@@ -3789,26 +3649,30 @@ var DocExport = (function () {
     if (!d || !d.model) throw new Error('Document not found.');
     var m = d.model, base = String(d.fileName || m.title || 'Document').replace(/[\\\\/:*?"<>|]+/g, ' ').slice(0, 110);
     var share = !!a.share;
-    if (share || ['pdf', 'html', 'csv'].indexOf(fmt) < 0) needEditor(ctx); // files in the owner's Drive and public links: editors only (as docs.share)
+    if (share || DOWNLOADS.indexOf(fmt) < 0) needEditor(ctx); // files in the owner's Drive and public links: editors only (as docs.share)
     Activity.note(ctx, 'export', 'Saved ' + base + ' as ' + fmt);
     if (fmt === 'html') {
-      var fonts = ''; try { fonts = HtmlService.createHtmlOutputFromFile('fonts').getContent(); if (arr(m.signatures).some(function (s) { return s && s.typed; })) fonts += HtmlService.createHtmlOutputFromFile('fonts_script').getContent(); } catch (e) { fonts = ''; }
+      var fonts = ''; try { fonts = HtmlService.createHtmlOutputFromFile('fonts').getContent(); if (arr(m.signatures).some(function (s) { return s && s.typed; })) fonts += '<style>' + HtmlService.createHtmlOutputFromFile('fonts_script').getContent().replace(/<\\/?style>/g, '') + '</style>'; /* the script fonts file is bare CSS */ } catch (e) { fonts = ''; }
       var page = ensureHtml().render(m, { standalone: true, fontsCss: fonts, title: base });
       return { base64: Utilities.base64Encode(page, Utilities.Charset.UTF_8), filename: base + '.html', mime: MIME.html };
     }
     if (fmt === 'csv') return { base64: Utilities.base64Encode(csv(m), Utilities.Charset.UTF_8), filename: base + '.csv', mime: MIME.csv };
-    if (fmt === 'drive' || fmt === 'pdf') {
+    if (fmt === 'pdf') return { base64: DocsPdf.toBase64(m), filename: base + '.pdf', mime: MIME.pdf }; // a download, nothing in Drive
+    if (fmt === 'drive') {
       var blob = DocsPdf.serverBlob(m, base + '.pdf');
       var fd = folder(ctx), file = fd ? fd.createFile(blob) : DriveApp.createFile(blob);
       if (share) try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { /* private */ }
       return { url: file.getUrl(), id: file.getId(), name: base + '.pdf', format: 'pdf' };
     }
-    if (fmt === 'gdoc' || fmt === 'docx') {
-      var doc = toDoc(ctx, m, base);
-      var f1 = place(ctx, doc.getId(), share);
-      var out1 = { url: doc.getUrl(), id: doc.getId(), name: base, format: 'gdoc' };
-      if (fmt === 'docx') { out1.base64 = exportBytes('https://docs.google.com/document/d/' + doc.getId() + '/export?format=docx'); out1.filename = base + '.docx'; out1.mime = MIME.docx; }
-      return out1;
+    if (fmt === 'docx') return { base64: Ooxml.base64(Ooxml.docx(m)), filename: base + '.docx', mime: MIME.docx };
+    if (fmt === 'pptx') return { base64: Ooxml.base64(Ooxml.pptx(m)), filename: base + '.pptx', mime: MIME.pptx };
+    if (fmt === 'gdoc') {
+      var g1 = driveImport(ctx, Ooxml.docx(m), base, MIME.docx, 'application/vnd.google-apps.document', share);
+      return { url: 'https://docs.google.com/document/d/' + g1.id + '/edit', id: g1.id, name: base, format: 'gdoc' };
+    }
+    if (fmt === 'gslides') {
+      var g2 = driveImport(ctx, Ooxml.pptx(m), base, MIME.pptx, 'application/vnd.google-apps.presentation', share);
+      return { url: 'https://docs.google.com/presentation/d/' + g2.id + '/edit', id: g2.id, name: base, format: 'gslides' };
     }
     if (fmt === 'gsheet' || fmt === 'xlsx') {
       var ssx = toSheet(ctx, m, base);
@@ -3817,17 +3681,10 @@ var DocExport = (function () {
       if (fmt === 'xlsx') { SpreadsheetApp.flush && SpreadsheetApp.flush(); out2.base64 = exportBytes('https://docs.google.com/spreadsheets/d/' + ssx.getId() + '/export?format=xlsx'); out2.filename = base + '.xlsx'; out2.mime = MIME.xlsx; }
       return out2;
     }
-    if (fmt === 'gslides' || fmt === 'pptx') {
-      var pr = toSlides(ctx, m, base);
-      place(ctx, pr.getId(), share);
-      var out3 = { url: pr.getUrl(), id: pr.getId(), name: base, format: 'gslides' };
-      if (fmt === 'pptx') { out3.base64 = exportBytes('https://docs.google.com/presentation/d/' + pr.getId() + '/export/pptx'); out3.filename = base + '.pptx'; out3.mime = MIME.pptx; }
-      return out3;
-    }
     throw new Error('Choose a format.');
   }
 
-  return { run: run, forEdit: forEdit, saveEdits: saveEdits, withEdits: withEdits, ensureHtml: ensureHtml, csv: csv };
+  return { DOWNLOADS: DOWNLOADS, run: run, forEdit: forEdit, saveEdits: saveEdits, withEdits: withEdits, ensureHtml: ensureHtml, csv: csv };
 })();
 
 (function () {
@@ -6018,14 +5875,14 @@ var Booking = (function () {
 
 /** Run this ONCE in the Apps Script editor after the update (Run \u2192 Allow): lets the app use your Google Calendar. */
 function authorizeGoogle() {
-  // running this once asks for every permission the app uses (Calendar, Docs, Slides \u2026)
+  // running this once asks for every permission the app uses (Calendar, Drive, \u2026). Choose it in the list at the top of
+  // the editor (open google.js first) and press Run. Word, PowerPoint, Google Docs and Slides need nothing extra.
   var c = CalendarApp.getDefaultCalendar();
   console.log('Google Calendar is allowed: ' + c.getName());
-  try { DocumentApp.getActiveDocument(); } catch (e) { /* no open document here \u2014 the permission is what matters */ }
-  try { SlidesApp.getActivePresentation(); } catch (e) { /* same */ }
-  console.log('Google Docs and Slides are allowed too.');
+  console.log('Drive is allowed: ' + DriveApp.getRootFolder().getName());
   return c.getName();
 }
+
 
 // ------------------------------------------------------------------ routes --
 (function () {
@@ -8661,6 +8518,509 @@ function dailyMonitor() {
 function telegramPoll() {
   try { Telegram.poll(); } catch (e) { console.log('telegramPoll: ' + e.message); }
 }
+`,`/* ooxml.js */
+/**
+ * Everstone CRM 2.2 \u2014 Word (.docx) and PowerPoint (.pptx) files made directly from the document model.
+ *
+ * Pure JavaScript (no Google service): the same code runs in Apps Script, in the tests and in a browser.
+ * Word and PowerPoint open these files as they are; Google Drive turns them into Google Docs and Google Slides
+ * (DocExport uploads them with conversion), so no extra Google permission is needed.
+ *
+ *   Ooxml.docx(model) -> bytes (numbers 0..255)        Ooxml.pptx(model) -> bytes
+ *   Ooxml.base64(bytes), Ooxml.signed(bytes) (for Apps Script blobs), Ooxml.zip([{name, data}])
+ */
+var Ooxml = (function () {
+  // ------------------------------------------------------------------ bytes, zip
+  function utf8(s) {
+    s = String(s === undefined || s === null ? '' : s);
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) { var d = s.charCodeAt(i + 1); if (d >= 0xDC00 && d <= 0xDFFF) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; } }
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  }
+  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function base64(bytes) {
+    var out = '', i;
+    for (i = 0; i + 2 < bytes.length; i += 3) { var n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2]; out += B64[n >> 18 & 63] + B64[n >> 12 & 63] + B64[n >> 6 & 63] + B64[n & 63]; }
+    if (i < bytes.length) { var m = bytes[i] << 16 | ((i + 1 < bytes.length ? bytes[i + 1] : 0) << 8); out += B64[m >> 18 & 63] + B64[m >> 12 & 63] + (i + 1 < bytes.length ? B64[m >> 6 & 63] : '=') + '='; }
+    return out;
+  }
+  function unbase64(s) {
+    s = String(s || '').replace(/[^A-Za-z0-9+/]/g, '');
+    var out = [], buf = 0, bits = 0;
+    for (var i = 0; i < s.length; i++) { buf = (buf << 6) | B64.indexOf(s.charAt(i)); bits += 6; if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 255); } }
+    return out;
+  }
+  function signed(bytes) { return bytes.map(function (b) { return b > 127 ? b - 256 : b; }); }
+  var CRC = (function () { var t = []; for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(b) { var c = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function u16(v) { return [v & 255, (v >>> 8) & 255]; }
+  function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
+  /** A zip file (stored, no compression \u2014 every Office program reads it). */
+  function zip(files) {
+    var out = [], central = [], offset = 0;
+    var push = function (arr, list) { for (var i = 0; i < list.length; i++) arr.push(list[i]); };
+    files.forEach(function (f) {
+      var name = utf8(f.name), data = typeof f.data === 'string' ? utf8(f.data) : f.data, crc = crc32(data);
+      var head = [].concat(u32(0x04034b50), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(crc), u32(data.length), u32(data.length), u16(name.length), u16(0));
+      push(out, head); push(out, name); push(out, data);
+      push(central, [].concat(u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(crc), u32(data.length), u32(data.length), u16(name.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(offset)));
+      push(central, name);
+      offset += head.length + name.length + data.length;
+    });
+    var cdStart = out.length;
+    push(out, central);
+    push(out, [].concat(u32(0x06054b50), u16(0), u16(0), u16(files.length), u16(files.length), u32(central.length), u32(cdStart), u16(0)));
+    return out;
+  }
+
+  // ------------------------------------------------------------------ helpers
+  function has(v) { return v !== undefined && v !== null && String(v).trim() !== ''; }
+  function arr(v) { return Array.isArray(v) ? v : []; }
+  function x(s) { return String(s === undefined || s === null ? '' : s).replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function hex6(v, d) { var s = String(v || ''); return /^#[0-9a-f]{6}$/i.test(s) ? s.slice(1).toUpperCase() : d; }
+  function colors(m) {
+    var t = m.theme || {};
+    return { primary: hex6(t.primary, '1C2A5A'), accent: hex6(t.accent, 'C9A13B'), tint: hex6(t.tint, 'F6EDD2'), soft: hex6(t.soft, 'EEF2F8'), ink: hex6(t.ink || t.primary, '1C2A5A'), muted: hex6(t.muted, '5B6478'), text: hex6(t.text, '414B66'), style: t.style || 'classic' };
+  }
+  /** {bytes, type: 'png'|'jpeg', w, h} from a data: URL, or null. */
+  function image(dataUrl) {
+    var mm = /^data:image\\/(png|jpe?g);base64,(.+)$/i.exec(String(dataUrl || ''));
+    if (!mm) return null;
+    var b = unbase64(mm[2]), type = /png/i.test(mm[1]) ? 'png' : 'jpeg', w = 0, h = 0;
+    if (type === 'png' && b.length > 24) { w = (b[16] << 24 | b[17] << 16 | b[18] << 8 | b[19]) >>> 0; h = (b[20] << 24 | b[21] << 16 | b[22] << 8 | b[23]) >>> 0; }
+    if (type === 'jpeg') {
+      for (var i = 2; i + 9 < b.length;) {
+        if (b[i] !== 0xFF) { i++; continue; }
+        var mk = b[i + 1], len = b[i + 2] << 8 | b[i + 3];
+        if (mk >= 0xC0 && mk <= 0xCF && mk !== 0xC4 && mk !== 0xC8 && mk !== 0xCC) { h = b[i + 5] << 8 | b[i + 6]; w = b[i + 7] << 8 | b[i + 8]; break; }
+        i += 2 + len;
+      }
+    }
+    if (!w || !h) return null;
+    return { bytes: b, type: type, w: w, h: h };
+  }
+  /** Everything of the document in reading order (the same order as the PDF). */
+  function blocks(m) {
+    var out = [];
+    var sec = function (s) {
+      if (has(s.heading)) out.push({ t: 'h', v: s.heading });
+      arr(s.paragraphs).forEach(function (p) { if (has(p)) out.push({ t: 'p', v: p }); });
+      arr(s.clauses).forEach(function (c, j) { if (c) out.push({ t: 'clause', n: c.number || (j + 1) + '.', title: c.title || '', v: c.text || '' }); });
+      arr(s.bullets).forEach(function (b) { out.push({ t: 'li', v: String(b).replace(/^[\\s\\u2713\\u2714\\u2022-]+/, '') }); });
+      if (arr(s.rows).length) out.push({ t: 'kv', rows: s.rows });
+      if (s.table && arr(s.table.columns).length) out.push({ t: 'table', table: s.table });
+    };
+    var order = arr(m.order).length ? m.order : m.kind === 'proposal' ? ['sections', 'boxes'] : m.kind === 'agreement' ? ['sections', 'table', 'totals', 'boxes'] : ['table', 'totals', 'boxes', 'sections'];
+    order.forEach(function (p) {
+      if (p === 'table' && m.table && arr(m.table.columns).length) out.push({ t: 'items' });
+      if (p === 'totals') out.push({ t: 'totals' });
+      if (p === 'boxes') arr(m.boxes).forEach(function (b) { if (b) out.push({ t: 'box', box: b }); });
+      if (p === 'sections') arr(m.sections).forEach(function (s) { if (s) sec(s); });
+    });
+    return out;
+  }
+  function totalLines(m) {
+    var out = arr(m.totals).filter(Boolean).map(function (r) { return { l: r.label, v: r.value, strong: !!r.strong }; });
+    if (m.totalBar && (has(m.totalBar.label) || has(m.totalBar.value))) out.push({ l: m.totalBar.label || 'TOTAL', v: m.totalBar.value, bar: true });
+    arr(m.afterBars).filter(Boolean).forEach(function (r) { out.push({ l: r.label, v: r.value, tone: r.tone === 'red' ? 'red' : 'green' }); });
+    return out;
+  }
+  function footText(m) { var co = m.company || {}; return m.noFooter ? '' : has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  '); }
+  function boxFill(b, C) { return b.tone === 'gold' ? C.tint : b.tone === 'green' ? 'E6F4EC' : b.tone === 'red' ? 'FBEAE8' : b.tone === 'blue' ? 'E8F0FC' : C.soft; }
+  var TICK = /^\\s*[\\u2713\\u2714]\\s*$/;
+  var TITLES = { invoice: 'INVOICE', receipt: 'PAYMENT RECEIPT', quotation: 'QUOTATION', agreement: 'SERVICE AGREEMENT', proposal: 'PROPOSAL & AGREEMENT', voucher: 'EXPENSE VOUCHER', salary: 'SALARY SLIP', statement: 'STATEMENT OF ACCOUNT' };
+
+  // ================================================================== WORD
+  var W = { full: 10466 }; // A4 width 11906 twips - 2 \xD7 720 margins
+  function rPr(o) {
+    o = o || {};
+    var font = o.font || 'Poppins';
+    return '<w:rPr><w:rFonts w:ascii="' + x(font) + '" w:hAnsi="' + x(font) + '" w:cs="' + x(font) + '"/>' + (o.bold ? '<w:b/><w:bCs/>' : '') + (o.italic ? '<w:i/>' : '') + (o.caps ? '<w:caps/>' : '') +
+      '<w:color w:val="' + (o.color || '414B66') + '"/><w:sz w:val="' + Math.round((o.size || 10) * 2) + '"/><w:szCs w:val="' + Math.round((o.size || 10) * 2) + '"/>' + (o.spacing ? '<w:spacing w:val="' + o.spacing + '"/>' : '') + '</w:rPr>';
+  }
+  function run(text, o) {
+    return String(text === undefined || text === null ? '' : text).split('\\n').map(function (line, i) { return '<w:r>' + rPr(o) + (i ? '<w:br/>' : '') + '<w:t xml:space="preserve">' + x(line) + '</w:t></w:r>'; }).join('');
+  }
+  function para(runs, o) {
+    o = o || {};
+    return '<w:p><w:pPr>' + (o.style ? '<w:pStyle w:val="' + o.style + '"/>' : '') + (o.keep ? '<w:keepNext/>' : '') +
+      (o.under ? '<w:pBdr><w:bottom w:val="single" w:sz="' + (o.underSz || 12) + '" w:space="4" w:color="' + o.under + '"/></w:pBdr>' : '') + (o.over ? '<w:pBdr><w:top w:val="single" w:sz="10" w:space="4" w:color="' + o.over + '"/></w:pBdr>' : '') + '<w:spacing w:before="' + (o.before || 0) + '" w:after="' + (o.after === undefined ? 80 : o.after) + '" w:line="' + (o.line || 264) + '" w:lineRule="auto"/>' +
+      (o.indent ? '<w:ind w:left="' + o.indent + '" w:hanging="' + (o.hanging || 0) + '"/>' : '') + (o.align ? '<w:jc w:val="' + o.align + '"/>' : '') + (o.shade ? '<w:shd w:val="clear" w:color="auto" w:fill="' + o.shade + '"/>' : '') + '</w:pPr>' + (runs || '') + '</w:p>';
+  }
+  /** A table: rows of cells {c: xml of paragraphs, fill, w (twips), span}. o: {widths, borders: 'none'|'grid'|colour, cellMar} */
+  function table(rows, o) {
+    o = o || {};
+    var widths = o.widths, total = widths.reduce(function (s, v) { return s + v; }, 0);
+    var bc = o.borders === 'none' ? null : (o.borders || 'E3E8EF');
+    var b = function (tag) { return bc ? '<w:' + tag + ' w:val="single" w:sz="6" w:space="0" w:color="' + bc + '"/>' : '<w:' + tag + ' w:val="nil"/>'; };
+    var mar = o.cellMar || 110;
+    var out = '<w:tbl><w:tblPr><w:tblW w:w="' + total + '" w:type="dxa"/>' + (o.align ? '<w:jc w:val="' + o.align + '"/>' : '') + '<w:tblLayout w:type="fixed"/><w:tblBorders>' + b('top') + b('left') + b('bottom') + b('right') + b('insideH') + b('insideV') + '</w:tblBorders>' +
+      '<w:tblCellMar><w:top w:w="' + (o.padY || 70) + '" w:type="dxa"/><w:left w:w="' + mar + '" w:type="dxa"/><w:bottom w:w="' + (o.padY || 70) + '" w:type="dxa"/><w:right w:w="' + mar + '" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>' +
+      widths.map(function (wv) { return '<w:gridCol w:w="' + wv + '"/>'; }).join('') + '</w:tblGrid>';
+    rows.forEach(function (r) {
+      out += '<w:tr>' + (r.cant ? '<w:trPr><w:cantSplit/></w:trPr>' : '') ;
+      var col = 0;
+      (r.cells || r).forEach(function (c) {
+        var span = c.span || 1, w = 0;
+        for (var k = 0; k < span; k++) w += widths[col + k] || 0;
+        col += span;
+        out += '<w:tc><w:tcPr><w:tcW w:w="' + w + '" w:type="dxa"/>' + (span > 1 ? '<w:gridSpan w:val="' + span + '"/>' : '') + (c.fill ? '<w:shd w:val="clear" w:color="auto" w:fill="' + c.fill + '"/>' : '') + '<w:vAlign w:val="' + (c.valign || 'center') + '"/></w:tcPr>' + (c.c || para('')) + '</w:tc>';
+      });
+      out += '</w:tr>';
+    });
+    return out + '</w:tbl>';
+  }
+  var gap = function (n) { return para('', { after: n || 60, line: 120 }); };
+
+  function docx(m) {
+    var C = colors(m), co = m.company || {}, light = C.style === 'minimal';
+    var media = [], rels = [], body = [];
+    var rid = function (target, type) { var id = 'rId' + (rels.length + 10); rels.push({ id: id, target: target, type: type }); return id; };
+    var pic = function (img, widthPt) {
+      var n = media.length + 1, name = 'image' + n + '.' + (img.type === 'png' ? 'png' : 'jpeg');
+      media.push({ name: 'word/media/' + name, data: img.bytes });
+      var id = rid('media/' + name, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image');
+      var cx = Math.round(widthPt * 12700), cy = Math.round(cx * img.h / img.w);
+      return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + cx + '" cy="' + cy + '"/><wp:docPr id="' + n + '" name="Picture ' + n + '"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>' +
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="' + n + '" name="' + name + '"/><pic:cNvPicPr/></pic:nvPicPr>' +
+        '<pic:blipFill><a:blip r:embed="' + id + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    };
+    var bandText = light ? C.primary : 'FFFFFF', bandFill = light ? null : C.primary;
+    // 1. the band: title (and subtitle) left, logo + company right
+    var title = has(m.title) ? m.title : TITLES[m.kind] || 'DOCUMENT';
+    var left = para(run(title, { size: 22, bold: true, color: bandText }), { after: 20 }) + (has(m.subtitle) ? para(run(m.subtitle, { size: 9.5, color: C.accent }), { after: 0 }) : '');
+    var logo = image(co.logo);
+    var right = (logo ? para(pic(logo, Math.min(95, 38 * logo.w / logo.h)), { align: 'right', after: 40 }) : '') + para(run(co.name, { size: 12.5, bold: true, color: C.accent }), { align: 'right', after: 10 }) +
+      [co.website, co.email, co.phone].filter(has).map(function (v) { return para(run(v, { size: 8.5, color: bandText }), { align: 'right', after: 0 }); }).join('');
+    body.push(table([[{ c: left, fill: bandFill }, { c: right, fill: bandFill }]], { widths: [6000, 4466], borders: light ? 'none' : 'none', cellMar: 260, padY: 260 }));
+    if (light) body.push(para('', { after: 0, shade: null }) + table([[{ c: para('', { after: 0, line: 60 }), fill: C.primary }]], { widths: [W.full], borders: 'none', padY: 8 }));
+    body.push(gap(140));
+    // 2. info cells
+    var meta = arr(m.meta).filter(function (c) { return c && (has(c.label) || has(c.value)); }).slice(0, 6);
+    if (meta.length) {
+      var mw = Math.floor(W.full / meta.length);
+      body.push(table([meta.map(function (c) {
+        var tone = { green: '0D6B47', red: 'B42318', blue: '1F5FBF', gold: '8A6A14' }[c.tone] || C.ink;
+        return { c: para(run(String(c.label || '').toUpperCase(), { size: 7, bold: true, color: C.muted, spacing: 10 }), { after: 30 }) + para(run(c.value, { size: 10.5, bold: true, color: tone }), { after: 0 }), fill: c.highlight ? C.tint : null };
+      })], { widths: meta.map(function () { return mw; }), borders: C.accent, cellMar: 140, padY: 110 }));
+      body.push(gap(140));
+    }
+    // 3. parties
+    var parties = arr(m.parties).filter(Boolean);
+    if (parties.length) {
+      var pw = parties.length > 1 ? Math.floor((W.full - 240) / parties.length) : W.full, cells = [], widths = [];
+      parties.forEach(function (p, i) {
+        if (i) { cells.push({ c: para(''), fill: null }); widths.push(240); }
+        cells.push({ fill: C.soft, valign: 'top', c: para(run(String(p.label || '').toUpperCase(), { size: 7, bold: true, color: C.accent, spacing: 10 }), { after: 30 }) + para(run(p.name, { size: 11, bold: true, color: C.ink }), { after: 30 }) +
+          arr(p.lines).map(function (l) { return para(run(l, { size: 9 }), { after: 0 }); }).join('') });
+        widths.push(pw);
+      });
+      body.push(table([cells], { widths: widths, borders: 'none', cellMar: 180, padY: 140 }));
+      body.push(gap(160));
+    }
+    // 4. the parts in reading order
+    var prev = '';
+    blocks(m).forEach(function (b) {
+      var before = prev; prev = b.t; // what came just before this block
+      if (b.t === 'h') body.push(para(run(b.v, { size: 13, bold: true, color: C.primary }), { style: 'Heading2', before: 220, after: 100, keep: true, under: C.accent }));
+      else if (b.t === 'p') body.push(para(run(b.v, { size: 10 }), { before: before === 'li' ? 80 : 0, after: 100, line: 276 }));
+      else if (b.t === 'li') body.push(para(run('\u2022', { size: 10, color: C.accent, bold: true }) + run('\\u00a0\\u00a0' + b.v, { size: 10 }), { indent: 360, hanging: 220, after: 40 }));
+      else if (b.t === 'clause') body.push(para(run(b.n + ' ' + b.title, { size: 10, bold: true, color: C.ink }) + run(' \u2014 ' + b.v, { size: 10 }), { after: 90, line: 276 }));
+      else if (b.t === 'kv') { body.push(table(b.rows.map(function (r) { return [{ c: para(run(r[0], { size: 9.5, bold: true, color: C.ink }), { after: 0 }), fill: C.soft }, { c: para(run(r[1], { size: 9.5 }), { after: 0 }) }]; }), { widths: [3800, W.full - 3800] })); body.push(gap()); }
+      else if (b.t === 'items') {
+        var cols = arr(m.table.columns), n = cols.length, first = W.full - (n - 1) * 1500;
+        var cw = cols.map(function (c, i) { return i === 0 ? first : 1500; });
+        var rows = [cols.map(function (c, i) { return { fill: C.primary, c: para(run(String(c.label || '').toUpperCase(), { size: 7.5, bold: true, color: 'FFFFFF', spacing: 10 }), { after: 0, align: i && c.align !== 'left' ? (c.align === 'center' ? 'center' : 'right') : 'left' }) }; })];
+        arr(m.table.rows).forEach(function (r, ri) {
+          rows.push({ cant: true, cells: cols.map(function (c, i) {
+            if (i === 0 && (has(r.title) || has(r.detail))) return { fill: ri % 2 ? 'FAFBFD' : null, c: para(run(r.title, { size: 9.5, bold: true, color: C.ink }), { after: 0 }) + (has(r.detail) ? para(run(r.detail, { size: 8, color: C.muted }), { after: 0 }) : '') };
+            return { fill: ri % 2 ? 'FAFBFD' : null, c: para(run(r[c.key], { size: 9.5 }), { after: 0, align: c.align === 'center' ? 'center' : i ? 'right' : 'left' }) };
+          }) });
+        });
+        body.push(table(rows, { widths: cw })); body.push(gap(100));
+      } else if (b.t === 'totals') {
+        var tl = totalLines(m);
+        if (tl.length) {
+          var trs = tl.map(function (t) {
+            if (t.bar) return [{ fill: C.primary, c: para(run(String(t.l || '').toUpperCase(), { size: 9, bold: true, color: C.accent, spacing: 10 }), { after: 0 }) }, { fill: C.primary, c: para(run(t.v, { size: 15, bold: true, color: 'FFFFFF' }), { after: 0, align: 'right' }) }];
+            var fill = t.tone === 'red' ? 'FBEAE8' : t.tone === 'green' ? 'E6F4EC' : null, col = t.tone === 'red' ? 'B42318' : t.tone === 'green' ? '0D6B47' : C.text;
+            return [{ fill: fill, c: para(run(t.l, { size: 9.5, bold: t.strong || !!t.tone, color: col }), { after: 0 }) }, { fill: fill, c: para(run(t.v, { size: 10, bold: true, color: t.tone ? col : C.ink }), { after: 0, align: 'right' }) }];
+          });
+          body.push(table(trs, { widths: [W.full - 3200, 3200], borders: 'none', padY: 90, cellMar: 180 }));
+          body.push(gap(100));
+        }
+        if (m.stamp && has(m.stamp.text)) { body.push(table([[{ c: para(run(m.stamp.text, { size: 16, bold: true, color: '0D6B47' }) + (has(m.stamp.sub) ? run('   ' + m.stamp.sub, { size: 8, bold: true, color: '0D6B47' }) : ''), { after: 0, align: 'center' }) }]], { widths: [2600], borders: '0D6B47', padY: 60 })); body.push(gap(120)); }
+      } else if (b.t === 'box') {
+        var bx = b.box, fillB = boxFill(bx, C), inner = '';
+        if (has(bx.title)) inner += para(run(String(bx.title).toUpperCase(), { size: 7.5, bold: true, color: '8A6A14', spacing: 10 }), { after: 50 });
+        arr(bx.rows).forEach(function (r) { inner += para((has(r[0]) ? run(r[0] + ': ', { size: 9.5, bold: true, color: C.ink }) : '') + run(r[1], { size: 9.5 }), { after: 30 }); });
+        arr(bx.ticks).forEach(function (t) { inner += para(run('\u2713  ', { size: 9.5, bold: true, color: '0D6B47' }) + run(String(t).replace(/^[\\s\\u2713\\u2714]+/, ''), { size: 9.5 }), { after: 30 }); });
+        arr(bx.text).forEach(function (t) { inner += para(run(t, { size: 9.5 }), { after: 30 }); });
+        if (has(bx.closing)) inner += para(run(bx.closing, { size: 9.5, bold: true, italic: true, color: C.ink }), { before: 60, after: 0 });
+        body.push(table([[{ fill: fillB, c: inner, valign: 'top' }]], { widths: [W.full], borders: 'none', cellMar: 200, padY: 140 }));
+        body.push(gap(120));
+      } else if (b.t === 'table') {
+        var tcols = arr(b.table.columns), hi = typeof b.table.highlight === 'number' ? b.table.highlight : -1;
+        var fw = tcols.length > 1 ? Math.max(2600, W.full - (tcols.length - 1) * 1500) : W.full, ow = tcols.length > 1 ? Math.floor((W.full - fw) / (tcols.length - 1)) : 0;
+        var ws = tcols.map(function (c, i) { return i ? ow : fw; });
+        var trows = [tcols.map(function (c, i) { return { fill: i === hi ? C.accent : C.primary, c: para(run(String(c.label || ''), { size: 7.5, bold: true, color: i === hi ? C.primary : 'FFFFFF' }), { after: 0, align: i ? 'center' : 'left' }) }; })];
+        arr(b.table.rows).forEach(function (r) {
+          if (r._group) { trows.push({ cant: true, cells: [{ span: tcols.length, fill: C.soft, c: para(run(String(r._group).toUpperCase(), { size: 8, bold: true, color: C.primary, spacing: 10 }), { after: 0 }) }] }); return; }
+          trows.push({ cant: true, cells: tcols.map(function (c, i) { var v = r[c.key] === undefined ? '' : String(r[c.key]); var tick = TICK.test(v); return { fill: i === hi ? C.tint : null, c: para(run(tick ? '\u2713' : v, { size: 8.5, bold: tick || i === hi, color: tick ? '0D6B47' : C.text }), { after: 0, align: i ? 'center' : 'left' }) }; }) });
+        });
+        body.push(table(trows, { widths: ws })); body.push(gap(100));
+      }
+    });
+    // 5. signatures
+    var sg = arr(m.signatures).filter(Boolean);
+    if (sg.length) {
+      body.push(gap(200));
+      var sw = 4200, scells = [], swidths = [];
+      if (sg.length === 1) { scells.push({ c: para('') }); swidths.push(W.full - sw); }
+      sg.slice(0, 2).forEach(function (s, i) {
+        if (i) { scells.push({ c: para('') }); swidths.push(W.full - 2 * sw); }
+        var img = image(s.image), mark = img ? para(pic(img, Math.min(150, 50 * img.w / img.h)), { align: 'center', after: 0 }) : s.typed && has(s.typed.text) ? para(run(s.typed.text, { font: 'Great Vibes', size: 24, color: C.primary }), { align: 'center', after: 0 }) : para('', { after: 400 });
+        scells.push({ fill: C.soft, valign: 'top', c: para(run(s.label, { size: 8.5, bold: true, color: C.ink }), { after: 60 }) + mark +
+          para(run(s.name, { size: 9.5, bold: true, color: C.ink }), { align: 'center', after: 0, before: 80, over: C.primary }) + (has(s.title) ? para(run(s.title, { size: 8.5 }), { align: 'center', after: 0 }) : '') + (has(s.date) ? para(run(s.date, { size: 8, color: C.muted }), { align: 'center', after: 0 }) : '') });
+        swidths.push(sw);
+      });
+      body.push(table([{ cant: true, cells: scells }], { widths: swidths, borders: 'none', cellMar: 180, padY: 140 }));
+    }
+    if (has(m.note)) { body.push(gap(160)); body.push(para(run(m.note, { size: 8, italic: true, color: C.muted }), { align: 'center' })); }
+    if (m.qr && has(m.qr.text)) body.push(para(run((m.qr.caption || 'View online') + ': ', { size: 8, color: C.muted }) + run(m.qr.text, { size: 8, color: C.primary }), { after: 0 }));
+    body.push(para(''));
+    // the page footer
+    var ft = footText(m), ftId = ft ? rid('footer1.xml', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer') : '';
+    var sect = '<w:sectPr>' + (ftId ? '<w:footerReference w:type="default" r:id="' + ftId + '"/>' : '') + '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="900" w:left="720" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr>';
+    var NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
+    var doc = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ' + NS + '><w:body>' + body.join('') + sect + '</w:body></w:document>';
+    var footer = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr ' + NS + '>' +
+      table([[{ fill: light ? null : C.primary, c: para(run(ft, { size: 7.5, color: light ? C.muted : 'FFFFFF' }), { after: 0 }) }]], { widths: [W.full], borders: light ? 'E3E8EF' : 'none', padY: 80 }) + para('', { after: 0 }) + '</w:ftr>';
+    var styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault>' + rPr({ size: 10, color: C.text }) + '</w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+      '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+      '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val="1"/></w:pPr>' + rPr({ size: 13, bold: true, color: C.primary }) + '</w:style>' +
+      '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>';
+    var relsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+      rels.map(function (r) { return '<Relationship Id="' + r.id + '" Type="' + r.type + '" Target="' + r.target + '"/>'; }).join('') + '</Relationships>';
+    var types = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+      (ftId ? '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' : '') +
+      '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>';
+    var files = [
+      { name: '[Content_Types].xml', data: types },
+      { name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>' },
+      { name: 'docProps/core.xml', data: core(title + (meta[0] && has(meta[0].value) ? ' ' + meta[0].value : ''), co.name) },
+      { name: 'word/document.xml', data: doc },
+      { name: 'word/styles.xml', data: styles },
+      { name: 'word/_rels/document.xml.rels', data: relsXml }
+    ];
+    if (ftId) files.push({ name: 'word/footer1.xml', data: footer });
+    return zip(files.concat(media));
+  }
+  function core(title, author) {
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+      '<dc:title>' + x(title) + '</dc:title><dc:creator>' + x(author || 'Everstone CRM') + '</dc:creator></cp:coreProperties>';
+  }
+
+  // ================================================================== POWERPOINT
+  // 16:9, 720 \xD7 405 points (1 point = 12700 EMU)
+  var E = function (pt) { return Math.round(pt * 12700); };
+  function pptx(m) {
+    var C = colors(m), co = m.company || {}, light = C.style === 'minimal';
+    var slides = [], cur = null, nid = 2;
+    var media = [];
+    function newSlide() { cur = { shapes: [], rels: [] }; slides.push(cur); nid = 2; return cur; }
+    function rect(s, x0, y0, w, h, fill, line) {
+      s.shapes.push('<p:sp><p:nvSpPr><p:cNvPr id="' + (nid++) + '" name="Shape"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="' + E(x0) + '" y="' + E(y0) + '"/><a:ext cx="' + E(w) + '" cy="' + E(h) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' +
+        (fill ? '<a:solidFill><a:srgbClr val="' + fill + '"/></a:solidFill>' : '<a:noFill/>') + (line ? '<a:ln w="12700"><a:solidFill><a:srgbClr val="' + line + '"/></a:solidFill></a:ln>' : '<a:ln><a:noFill/></a:ln>') + '</p:spPr></p:sp>');
+    }
+    function rpr(o) { return '<a:rPr lang="en-US" sz="' + Math.round((o.size || 12) * 100) + '"' + (o.bold ? ' b="1"' : '') + (o.italic ? ' i="1"' : '') + ' dirty="0"><a:solidFill><a:srgbClr val="' + (o.color || C.text) + '"/></a:solidFill><a:latin typeface="' + x(o.font || 'Poppins') + '"/><a:cs typeface="' + x(o.font || 'Poppins') + '"/></a:rPr>'; }
+    /** paragraphs: [[{t, o}], \u2026] or a plain string (lines become paragraphs) */
+    function paras(p, o) {
+      if (typeof p === 'string') p = p.split('\\n').map(function (l) { return [{ t: l, o: o }]; });
+      return p.map(function (runs) { return '<a:p>' + (o.align ? '<a:pPr algn="' + o.align + '"/>' : '') + runs.map(function (r) { return '<a:r>' + rpr(r.o || o) + '<a:t>' + x(r.t) + '</a:t></a:r>'; }).join('') + '<a:endParaRPr lang="en-US" sz="' + Math.round((o.size || 12) * 100) + '"/></a:p>'; }).join('');
+    }
+    function text(s, content, x0, y0, w, h, o) {
+      o = o || {};
+      s.shapes.push('<p:sp><p:nvSpPr><p:cNvPr id="' + (nid++) + '" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="' + E(x0) + '" y="' + E(y0) + '"/><a:ext cx="' + E(w) + '" cy="' + E(h) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' +
+        (o.fill ? '<a:solidFill><a:srgbClr val="' + o.fill + '"/></a:solidFill>' : '<a:noFill/>') + '</p:spPr><p:txBody><a:bodyPr wrap="square" lIns="' + E(o.pad === undefined ? 4 : o.pad) + '" tIns="' + E(o.pad === undefined ? 2 : o.pad) + '" rIns="' + E(o.pad === undefined ? 4 : o.pad) + '" bIns="' + E(o.pad === undefined ? 2 : o.pad) + '" anchor="' + (o.anchor || 't') + '"><a:normAutofit/></a:bodyPr><a:lstStyle/>' +
+        paras(content, o) + '</p:txBody></p:sp>');
+    }
+    function picture(s, img, x0, y0, w, h) {
+      var n = media.length + 1, name = 'image' + n + '.' + (img.type === 'png' ? 'png' : 'jpeg');
+      media.push({ name: 'ppt/media/' + name, data: img.bytes });
+      var id = 'rId' + (s.rels.length + 2); s.rels.push({ id: id, target: '../media/' + name });
+      s.shapes.push('<p:pic><p:nvPicPr><p:cNvPr id="' + (nid++) + '" name="' + name + '"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="' + id + '"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>' +
+        '<p:spPr><a:xfrm><a:off x="' + E(x0) + '" y="' + E(y0) + '"/><a:ext cx="' + E(w) + '" cy="' + E(h) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>');
+    }
+    function fit(img, maxW, maxH) { var r = Math.min(maxW / img.w, maxH / img.h); return { w: img.w * r, h: img.h * r }; }
+    /** A table. cells: rows of {t, fill, color, bold, align}. */
+    function tbl(s, rows, x0, y0, widths, rowH) {
+      var totalW = widths.reduce(function (a2, b2) { return a2 + b2; }, 0);
+      var xml = '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="' + (nid++) + '" name="Table"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="' + E(x0) + '" y="' + E(y0) + '"/><a:ext cx="' + E(totalW) + '" cy="' + E(rowH * rows.length) + '"/></p:xfrm>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>' + widths.map(function (wv) { return '<a:gridCol w="' + E(wv) + '"/>'; }).join('') + '</a:tblGrid>';
+      rows.forEach(function (r) {
+        xml += '<a:tr h="' + E(rowH) + '">';
+        r.forEach(function (c) {
+          if (c.merged) { xml += '<a:tc hMerge="1"><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></a:txBody><a:tcPr/></a:tc>'; return; }
+          var o = { size: c.size || 9, bold: !!c.bold, color: c.color || C.text, align: c.align };
+          var ln = '<a:ln w="6350"><a:solidFill><a:srgbClr val="E3E8EF"/></a:solidFill></a:ln>';
+          xml += '<a:tc' + (c.span > 1 ? ' gridSpan="' + c.span + '"' : '') + '><a:txBody><a:bodyPr/><a:lstStyle/>' + paras(String(c.t === undefined || c.t === null ? '' : c.t), o) + '</a:txBody><a:tcPr marL="' + E(6) + '" marR="' + E(6) + '" marT="' + E(3) + '" marB="' + E(3) + '" anchor="ctr">' +
+            ln.replace('<a:ln', '<a:lnL') .replace('</a:ln>', '</a:lnL>') + ln.replace('<a:ln', '<a:lnR').replace('</a:ln>', '</a:lnR>') + ln.replace('<a:ln', '<a:lnT').replace('</a:ln>', '</a:lnT>') + ln.replace('<a:ln', '<a:lnB').replace('</a:ln>', '</a:lnB>') +
+            (c.fill ? '<a:solidFill><a:srgbClr val="' + c.fill + '"/></a:solidFill>' : '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>') + '</a:tcPr></a:tc>';
+        });
+        xml += '</a:tr>';
+      });
+      s.shapes.push(xml + '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>');
+    }
+    var title0 = has(m.title) ? m.title : TITLES[m.kind] || 'DOCUMENT';
+    var ft = footText(m);
+    function page(title) {
+      var s = newSlide();
+      rect(s, 0, 0, 720, 52, light ? 'FFFFFF' : C.primary);
+      if (light) rect(s, 0, 51, 720, 1.5, C.primary);
+      text(s, title, 28, 8, 470, 36, { size: 17, bold: true, color: light ? C.primary : 'FFFFFF', anchor: 'ctr' });
+      text(s, co.name, 470, 12, 222, 28, { size: 10, bold: true, color: C.accent, align: 'r', anchor: 'ctr' });
+      if (ft) { rect(s, 0, 387, 720, 18, light ? 'FFFFFF' : C.primary); text(s, ft, 28, 387, 664, 18, { size: 7, color: light ? C.muted : 'FFFFFF', anchor: 'ctr' }); }
+      return s;
+    }
+    // 1. cover
+    var cv = newSlide();
+    rect(cv, 0, 0, 720, 405, light ? 'FFFFFF' : C.primary); rect(cv, 0, 397, 720, 8, C.accent);
+    var logo = image(co.logo);
+    if (logo) { var lf = fit(logo, 130, 56); picture(cv, logo, 36, 32, lf.w, lf.h); }
+    text(cv, co.name, 380, 36, 304, 24, { size: 12, bold: true, color: C.accent, align: 'r' });
+    text(cv, [co.website, co.email, co.phone].filter(has).join('\\n'), 380, 60, 304, 50, { size: 9, color: light ? C.muted : 'FFFFFF', align: 'r' });
+    text(cv, title0, 36, 118, 648, 60, { size: 30, bold: true, color: light ? C.primary : 'FFFFFF' });
+    if (has(m.subtitle)) text(cv, m.subtitle, 36, 178, 648, 28, { size: 13, color: C.accent });
+    var meta = arr(m.meta).filter(function (c) { return c && (has(c.label) || has(c.value)); }).slice(0, 6);
+    if (meta.length) text(cv, meta.map(function (c) { return [{ t: String(c.label || '').toUpperCase() + '   ', o: { size: 8, bold: true, color: C.accent } }, { t: String(c.value || ''), o: { size: 11, bold: true, color: light ? C.ink : 'FFFFFF' } }]; }), 36, 226, 330, 150, { size: 11 });
+    var parties = arr(m.parties).filter(Boolean), forP = parties[parties.length - 1];
+    if (forP) text(cv, [[{ t: String(forP.label || '').toUpperCase(), o: { size: 8, bold: true, color: C.accent } }], [{ t: forP.name || '', o: { size: 13, bold: true, color: light ? C.ink : 'FFFFFF' } }]].concat(arr(forP.lines).slice(0, 5).map(function (l) { return [{ t: l, o: { size: 9.5, color: light ? C.text : 'FFFFFF' } }]; })), 390, 226, 294, 150, { size: 10 });
+    // 2. the items and the totals
+    if (m.table && arr(m.table.columns).length) {
+      var cols = arr(m.table.columns), per = 7, rowsAll = arr(m.table.rows);
+      for (var i = 0; i < Math.max(1, rowsAll.length); i += per) {
+        var s = page(title0 + (rowsAll.length > per ? '  (' + (i / per + 1) + ')' : ''));
+        var part = rowsAll.slice(i, i + per);
+        var widths = cols.map(function (c, k) { return k === 0 ? 664 - (cols.length - 1) * 96 : 96; });
+        var rows = [cols.map(function (c, k) { return { t: String(c.label || '').toUpperCase(), fill: C.primary, color: 'FFFFFF', bold: true, size: 8, align: k ? 'r' : 'l' }; })];
+        part.forEach(function (r, ri) { rows.push(cols.map(function (c, k) { return { t: k === 0 && (has(r.title) || has(r.detail)) ? [r.title, r.detail].filter(has).join(' \u2014 ') : r[c.key], bold: k === 0, color: k === 0 ? C.ink : C.text, fill: ri % 2 ? 'FAFBFD' : null, align: k ? 'r' : 'l', size: 9 }; })); });
+        tbl(s, rows, 28, 66, widths, 24);
+        if (i + per >= rowsAll.length) {
+          var tl = totalLines(m), y = 66 + 24 * rows.length + 14;
+          tl.forEach(function (t) {
+            if (y > 360) return;
+            if (t.bar) { rect(s, 380, y, 312, 30, C.primary); text(s, String(t.l || '').toUpperCase(), 392, y, 150, 30, { size: 9, bold: true, color: C.accent, anchor: 'ctr' }); text(s, t.v, 530, y, 152, 30, { size: 15, bold: true, color: 'FFFFFF', align: 'r', anchor: 'ctr' }); y += 34; }
+            else { var col = t.tone === 'red' ? 'B42318' : t.tone === 'green' ? '0D6B47' : C.ink; if (t.tone) rect(s, 380, y, 312, 22, t.tone === 'red' ? 'FBEAE8' : 'E6F4EC'); text(s, t.l, 392, y, 150, 22, { size: 9.5, bold: !!(t.strong || t.tone), color: col, anchor: 'ctr' }); text(s, t.v, 530, y, 152, 22, { size: 10, bold: true, color: col, align: 'r', anchor: 'ctr' }); y += 24; }
+          });
+          if (m.stamp && has(m.stamp.text) && y < 350) text(s, m.stamp.text + (has(m.stamp.sub) ? '  ' + m.stamp.sub : ''), 40, y - 40, 180, 34, { size: 16, bold: true, color: '0D6B47', align: 'ctr', anchor: 'ctr' });
+        }
+      }
+    }
+    // 3. sections and boxes, flowing over pages (about 13 lines a page)
+    var flow = null, used = 0, heading = title0;
+    var LINE = 15.5, MAXY = 372;
+    function need(lines) { if (!flow || 64 + (used + lines) * LINE > MAXY) { flow = page(heading); used = 0; } }
+    function addText(content, o, chars) {
+      var lines = Math.max(1, Math.ceil(String(chars).length / (o.size >= 11 ? 98 : 110))) + 0.35;
+      need(lines);
+      text(flow, content, 28, 64 + used * LINE, 664, lines * LINE + 4, o);
+      used += lines;
+    }
+    blocks(m).forEach(function (b) {
+      if (b.t === 'h') { heading = b.v; flow = null; }
+      else if (b.t === 'p') addText(b.v, { size: 10.5 }, b.v);
+      else if (b.t === 'li') addText([[{ t: '\u2022  ', o: { size: 10.5, bold: true, color: C.accent } }, { t: b.v, o: { size: 10.5 } }]], { size: 10.5 }, '\u2022  ' + b.v);
+      else if (b.t === 'clause') addText([[{ t: b.n + ' ' + b.title + ' \u2014 ', o: { size: 10, bold: true, color: C.ink } }, { t: b.v, o: { size: 10 } }]], { size: 10 }, b.n + b.title + b.v);
+      else if (b.t === 'kv') b.rows.forEach(function (r) { addText([[{ t: r[0] + ':  ', o: { size: 10.5, bold: true, color: C.ink } }, { t: r[1], o: { size: 10.5 } }]], { size: 10.5 }, r[0] + r[1]); });
+      else if (b.t === 'box') {
+        var bx = b.box, lines = [];
+        if (has(bx.title)) lines.push([{ t: String(bx.title).toUpperCase(), o: { size: 8.5, bold: true, color: '8A6A14' } }]);
+        arr(bx.rows).forEach(function (r) { lines.push([{ t: has(r[0]) ? r[0] + ': ' : '', o: { size: 10, bold: true, color: C.ink } }, { t: r[1], o: { size: 10 } }]); });
+        arr(bx.ticks).forEach(function (t) { lines.push([{ t: '\u2713  ', o: { size: 10, bold: true, color: '0D6B47' } }, { t: String(t).replace(/^[\\s\\u2713\\u2714]+/, ''), o: { size: 10 } }]); });
+        arr(bx.text).forEach(function (t) { lines.push([{ t: t, o: { size: 10 } }]); });
+        if (has(bx.closing)) lines.push([{ t: bx.closing, o: { size: 10, bold: true, italic: true, color: C.ink } }]);
+        var n = lines.reduce(function (s2, l) { return s2 + Math.max(1, Math.ceil(l.map(function (r) { return r.t; }).join('').length / 100)); }, 0) + 0.8;
+        need(n);
+        text(flow, lines, 28, 64 + used * LINE, 664, n * LINE + 6, { size: 10, fill: boxFill(bx, C), pad: 8 });
+        used += n + 0.4;
+      } else if (b.t === 'table') {
+        var tcols = arr(b.table.columns), hi = typeof b.table.highlight === 'number' ? b.table.highlight : -1, per2 = 11, all = arr(b.table.rows);
+        var ws = tcols.map(function (c, k) { return k ? Math.floor((664 - Math.max(200, 664 - (tcols.length - 1) * 110)) / (tcols.length - 1)) : Math.max(200, 664 - (tcols.length - 1) * 110); });
+        for (var k = 0; k < all.length; k += per2) {
+          var s2 = page(heading); flow = null;
+          var rows2 = [tcols.map(function (c, ci) { return { t: c.label, fill: ci === hi ? C.accent : C.primary, color: ci === hi ? C.primary : 'FFFFFF', bold: true, size: 8, align: ci ? 'ctr' : 'l' }; })];
+          all.slice(k, k + per2).forEach(function (r) {
+            if (r._group) { var g = [{ t: String(r._group).toUpperCase(), span: tcols.length, fill: C.soft, color: C.primary, bold: true, size: 8 }]; for (var q = 1; q < tcols.length; q++) g.push({ merged: true }); rows2.push(g); return; }
+            rows2.push(tcols.map(function (c, ci) { var v = r[c.key] === undefined ? '' : String(r[c.key]); var tick = TICK.test(v); return { t: tick ? '\u2713' : v, bold: tick || ci === hi, color: tick ? '0D6B47' : C.text, fill: ci === hi ? C.tint : null, size: 8.5, align: ci ? 'ctr' : 'l' }; }));
+          });
+          tbl(s2, rows2, 28, 64, ws, 24);
+        }
+      }
+    });
+    // 4. signatures
+    var sg = arr(m.signatures).filter(Boolean);
+    if (sg.length) {
+      var ss = page('Signatures');
+      sg.slice(0, 2).forEach(function (sx, i2) {
+        var x0 = sg.length === 1 ? 400 : 60 + i2 * 330;
+        rect(ss, x0, 84, 280, 210, C.soft);
+        text(ss, sx.label || '', x0 + 14, 94, 252, 22, { size: 10, bold: true, color: C.ink });
+        var img = image(sx.image);
+        if (img) { var f2 = fit(img, 200, 64); picture(ss, img, x0 + 140 - f2.w / 2, 126, f2.w, f2.h); }
+        else if (sx.typed && has(sx.typed.text)) text(ss, sx.typed.text, x0 + 14, 126, 252, 56, { font: 'Great Vibes', size: 28, color: C.primary, align: 'ctr' });
+        rect(ss, x0 + 24, 200, 232, 1.2, C.primary);
+        text(ss, [[{ t: sx.name || '', o: { size: 10.5, bold: true, color: C.ink } }]].concat([sx.title, sx.date].filter(has).map(function (v) { return [{ t: v, o: { size: 9, color: C.text } }]; })), x0 + 14, 206, 252, 70, { size: 10, align: 'ctr' });
+      });
+      if (has(m.note)) text(ss, m.note, 28, 320, 664, 40, { size: 8.5, italic: true, color: C.muted, align: 'ctr' });
+    }
+
+    // ---- the package
+    var NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    var P = typeof OOXML_PPTX_PARTS !== 'undefined' ? OOXML_PPTX_PARTS : null;
+    if (!P) throw new Error('The PowerPoint parts are missing (ooxml_parts.js).');
+    var files = [];
+    var sldIds = slides.map(function (s2, i3) { return '<p:sldId id="' + (256 + i3) + '" r:id="rId' + (i3 + 3) + '"/>'; }).join('');
+    files.push({ name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>' +
+      '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
+      '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' +
+      slides.map(function (s2, i3) { return '<Override PartName="/ppt/slides/slide' + (i3 + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'; }).join('') +
+      '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>' });
+    files.push({ name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>' });
+    files.push({ name: 'docProps/core.xml', data: core(title0, co.name) });
+    files.push({ name: 'ppt/presentation.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation ' + NS + ' saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>' + sldIds + '</p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>' });
+    files.push({ name: 'ppt/_rels/presentation.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>' +
+      slides.map(function (s2, i3) { return '<Relationship Id="rId' + (i3 + 3) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide' + (i3 + 1) + '.xml"/>'; }).join('') + '</Relationships>' });
+    files.push({ name: 'ppt/slideMasters/slideMaster1.xml', data: P.master });
+    files.push({ name: 'ppt/slideMasters/_rels/slideMaster1.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>' });
+    files.push({ name: 'ppt/slideLayouts/slideLayout1.xml', data: P.layout });
+    files.push({ name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>' });
+    files.push({ name: 'ppt/theme/theme1.xml', data: P.theme });
+    slides.forEach(function (s2, i3) {
+      files.push({ name: 'ppt/slides/slide' + (i3 + 1) + '.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ' + NS + '><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' + s2.shapes.join('') + '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>' });
+      files.push({ name: 'ppt/slides/_rels/slide' + (i3 + 1) + '.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+        s2.rels.map(function (r) { return '<Relationship Id="' + r.id + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="' + r.target + '"/>'; }).join('') + '</Relationships>' });
+    });
+    return zip(files.concat(media));
+  }
+
+  return { docx: docx, pptx: pptx, zip: zip, utf8: utf8, base64: base64, unbase64: unbase64, signed: signed, crc32: crc32, image: image };
+})();
+if (typeof module !== 'undefined') module.exports = Ooxml;
+`,`/* ooxml_parts.js */
+/**
+ * GENERATED from the python-pptx default template (MIT licence): the slide master, one blank layout and the theme
+ * used by ooxml.js for PowerPoint files. Do not edit by hand.
+ */
+var OOXML_PPTX_PARTS = {"master": "<?xml version=\\"1.0\\" encoding=\\"UTF-8\\" standalone=\\"yes\\"?>\\n<p:sldMaster xmlns:a=\\"http://schemas.openxmlformats.org/drawingml/2006/main\\" xmlns:r=\\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\\" xmlns:p=\\"http://schemas.openxmlformats.org/presentationml/2006/main\\"><p:cSld><p:bg><p:bgRef idx=\\"1001\\"><a:schemeClr val=\\"bg1\\"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id=\\"1\\" name=\\"\\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\\"0\\" y=\\"0\\"/><a:ext cx=\\"0\\" cy=\\"0\\"/><a:chOff x=\\"0\\" y=\\"0\\"/><a:chExt cx=\\"0\\" cy=\\"0\\"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id=\\"2\\" name=\\"Title Placeholder 1\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"title\\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\\"457200\\" y=\\"274638\\"/><a:ext cx=\\"8229600\\" cy=\\"1143000\\"/></a:xfrm><a:prstGeom prst=\\"rect\\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert=\\"horz\\" lIns=\\"91440\\" tIns=\\"45720\\" rIns=\\"91440\\" bIns=\\"45720\\" rtlCol=\\"0\\" anchor=\\"ctr\\"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>Click to edit Master title style</a:t></a:r><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\\"3\\" name=\\"Text Placeholder 2\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"body\\" idx=\\"1\\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\\"457200\\" y=\\"1600200\\"/><a:ext cx=\\"8229600\\" cy=\\"4525963\\"/></a:xfrm><a:prstGeom prst=\\"rect\\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert=\\"horz\\" lIns=\\"91440\\" tIns=\\"45720\\" rIns=\\"91440\\" bIns=\\"45720\\" rtlCol=\\"0\\"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr lvl=\\"0\\"/><a:r><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>Click to edit Master text styles</a:t></a:r></a:p><a:p><a:pPr lvl=\\"1\\"/><a:r><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>Second level</a:t></a:r></a:p><a:p><a:pPr lvl=\\"2\\"/><a:r><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>Third level</a:t></a:r></a:p><a:p><a:pPr lvl=\\"3\\"/><a:r><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>Fourth level</a:t></a:r></a:p><a:p><a:pPr lvl=\\"4\\"/><a:r><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>Fifth level</a:t></a:r><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\\"4\\" name=\\"Date Placeholder 3\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"dt\\" sz=\\"half\\" idx=\\"2\\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\\"457200\\" y=\\"6356350\\"/><a:ext cx=\\"2133600\\" cy=\\"365125\\"/></a:xfrm><a:prstGeom prst=\\"rect\\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert=\\"horz\\" lIns=\\"91440\\" tIns=\\"45720\\" rIns=\\"91440\\" bIns=\\"45720\\" rtlCol=\\"0\\" anchor=\\"ctr\\"/><a:lstStyle><a:lvl1pPr algn=\\"l\\"><a:defRPr sz=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"><a:tint val=\\"75000\\"/></a:schemeClr></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle><a:p><a:fld id=\\"{5BCAD085-E8A6-8845-BD4E-CB4CCA059FC4}\\" type=\\"datetimeFigureOut\\"><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>1/27/13</a:t></a:fld><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\\"5\\" name=\\"Footer Placeholder 4\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"ftr\\" sz=\\"quarter\\" idx=\\"3\\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\\"3124200\\" y=\\"6356350\\"/><a:ext cx=\\"2895600\\" cy=\\"365125\\"/></a:xfrm><a:prstGeom prst=\\"rect\\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert=\\"horz\\" lIns=\\"91440\\" tIns=\\"45720\\" rIns=\\"91440\\" bIns=\\"45720\\" rtlCol=\\"0\\" anchor=\\"ctr\\"/><a:lstStyle><a:lvl1pPr algn=\\"ctr\\"><a:defRPr sz=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"><a:tint val=\\"75000\\"/></a:schemeClr></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle><a:p><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\\"6\\" name=\\"Slide Number Placeholder 5\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"sldNum\\" sz=\\"quarter\\" idx=\\"4\\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\\"6553200\\" y=\\"6356350\\"/><a:ext cx=\\"2133600\\" cy=\\"365125\\"/></a:xfrm><a:prstGeom prst=\\"rect\\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert=\\"horz\\" lIns=\\"91440\\" tIns=\\"45720\\" rIns=\\"91440\\" bIns=\\"45720\\" rtlCol=\\"0\\" anchor=\\"ctr\\"/><a:lstStyle><a:lvl1pPr algn=\\"r\\"><a:defRPr sz=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"><a:tint val=\\"75000\\"/></a:schemeClr></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle><a:p><a:fld id=\\"{C1FF6DA9-008F-8B48-92A6-B652298478BF}\\" type=\\"slidenum\\"><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>\u2039#\u203A</a:t></a:fld><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp></p:spTree><p:extLst><p:ext uri=\\"{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}\\"><p14:creationId xmlns:p14=\\"http://schemas.microsoft.com/office/powerpoint/2010/main\\" val=\\"2209977519\\"/></p:ext></p:extLst></p:cSld><p:clrMap bg1=\\"lt1\\" tx1=\\"dk1\\" bg2=\\"lt2\\" tx2=\\"dk2\\" accent1=\\"accent1\\" accent2=\\"accent2\\" accent3=\\"accent3\\" accent4=\\"accent4\\" accent5=\\"accent5\\" accent6=\\"accent6\\" hlink=\\"hlink\\" folHlink=\\"folHlink\\"/><p:sldLayoutIdLst><p:sldLayoutId id=\\"2147483649\\" r:id=\\"rId1\\"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr algn=\\"ctr\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"0\\"/></a:spcBef><a:buNone/><a:defRPr sz=\\"4400\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mj-lt\\"/><a:ea typeface=\\"+mj-ea\\"/><a:cs typeface=\\"+mj-cs\\"/></a:defRPr></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr marL=\\"342900\\" indent=\\"-342900\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2022\\"/><a:defRPr sz=\\"3200\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl1pPr><a:lvl2pPr marL=\\"742950\\" indent=\\"-285750\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2013\\"/><a:defRPr sz=\\"2800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl2pPr><a:lvl3pPr marL=\\"1143000\\" indent=\\"-228600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2022\\"/><a:defRPr sz=\\"2400\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl3pPr><a:lvl4pPr marL=\\"1600200\\" indent=\\"-228600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2013\\"/><a:defRPr sz=\\"2000\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl4pPr><a:lvl5pPr marL=\\"2057400\\" indent=\\"-228600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\xBB\\"/><a:defRPr sz=\\"2000\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl5pPr><a:lvl6pPr marL=\\"2514600\\" indent=\\"-228600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2022\\"/><a:defRPr sz=\\"2000\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl6pPr><a:lvl7pPr marL=\\"2971800\\" indent=\\"-228600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2022\\"/><a:defRPr sz=\\"2000\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl7pPr><a:lvl8pPr marL=\\"3429000\\" indent=\\"-228600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2022\\"/><a:defRPr sz=\\"2000\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl8pPr><a:lvl9pPr marL=\\"3886200\\" indent=\\"-228600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:spcBef><a:spcPct val=\\"20000\\"/></a:spcBef><a:buFont typeface=\\"Arial\\"/><a:buChar char=\\"\u2022\\"/><a:defRPr sz=\\"2000\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl9pPr></p:bodyStyle><p:otherStyle><a:defPPr><a:defRPr lang=\\"en-US\\"/></a:defPPr><a:lvl1pPr marL=\\"0\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl1pPr><a:lvl2pPr marL=\\"457200\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl2pPr><a:lvl3pPr marL=\\"914400\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl3pPr><a:lvl4pPr marL=\\"1371600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl4pPr><a:lvl5pPr marL=\\"1828800\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl5pPr><a:lvl6pPr marL=\\"2286000\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl6pPr><a:lvl7pPr marL=\\"2743200\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl7pPr><a:lvl8pPr marL=\\"3200400\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl8pPr><a:lvl9pPr marL=\\"3657600\\" algn=\\"l\\" defTabSz=\\"457200\\" rtl=\\"0\\" eaLnBrk=\\"1\\" latinLnBrk=\\"0\\" hangingPunct=\\"1\\"><a:defRPr sz=\\"1800\\" kern=\\"1200\\"><a:solidFill><a:schemeClr val=\\"tx1\\"/></a:solidFill><a:latin typeface=\\"+mn-lt\\"/><a:ea typeface=\\"+mn-ea\\"/><a:cs typeface=\\"+mn-cs\\"/></a:defRPr></a:lvl9pPr></p:otherStyle></p:txStyles></p:sldMaster>", "layout": "<?xml version=\\"1.0\\" encoding=\\"UTF-8\\" standalone=\\"yes\\"?>\\n<p:sldLayout xmlns:a=\\"http://schemas.openxmlformats.org/drawingml/2006/main\\" xmlns:r=\\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\\" xmlns:p=\\"http://schemas.openxmlformats.org/presentationml/2006/main\\" type=\\"blank\\" preserve=\\"1\\"><p:cSld name=\\"Blank\\"><p:spTree><p:nvGrpSpPr><p:cNvPr id=\\"1\\" name=\\"\\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\\"0\\" y=\\"0\\"/><a:ext cx=\\"0\\" cy=\\"0\\"/><a:chOff x=\\"0\\" y=\\"0\\"/><a:chExt cx=\\"0\\" cy=\\"0\\"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id=\\"2\\" name=\\"Date Placeholder 1\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"dt\\" sz=\\"half\\" idx=\\"10\\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:fld id=\\"{5BCAD085-E8A6-8845-BD4E-CB4CCA059FC4}\\" type=\\"datetimeFigureOut\\"><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>1/27/13</a:t></a:fld><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\\"3\\" name=\\"Footer Placeholder 2\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"ftr\\" sz=\\"quarter\\" idx=\\"11\\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\\"4\\" name=\\"Slide Number Placeholder 3\\"/><p:cNvSpPr><a:spLocks noGrp=\\"1\\"/></p:cNvSpPr><p:nvPr><p:ph type=\\"sldNum\\" sz=\\"quarter\\" idx=\\"12\\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:fld id=\\"{C1FF6DA9-008F-8B48-92A6-B652298478BF}\\" type=\\"slidenum\\"><a:rPr lang=\\"en-US\\" smtClean=\\"0\\"/><a:t>\u2039#\u203A</a:t></a:fld><a:endParaRPr lang=\\"en-US\\"/></a:p></p:txBody></p:sp></p:spTree><p:extLst><p:ext uri=\\"{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}\\"><p14:creationId xmlns:p14=\\"http://schemas.microsoft.com/office/powerpoint/2010/main\\" val=\\"1212999818\\"/></p:ext></p:extLst></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>", "theme": "<?xml version=\\"1.0\\" encoding=\\"UTF-8\\" standalone=\\"yes\\"?>\\n<a:theme xmlns:a=\\"http://schemas.openxmlformats.org/drawingml/2006/main\\" name=\\"Office Theme\\"><a:themeElements><a:clrScheme name=\\"Office\\"><a:dk1><a:sysClr val=\\"windowText\\" lastClr=\\"000000\\"/></a:dk1><a:lt1><a:sysClr val=\\"window\\" lastClr=\\"FFFFFF\\"/></a:lt1><a:dk2><a:srgbClr val=\\"1F497D\\"/></a:dk2><a:lt2><a:srgbClr val=\\"EEECE1\\"/></a:lt2><a:accent1><a:srgbClr val=\\"4F81BD\\"/></a:accent1><a:accent2><a:srgbClr val=\\"C0504D\\"/></a:accent2><a:accent3><a:srgbClr val=\\"9BBB59\\"/></a:accent3><a:accent4><a:srgbClr val=\\"8064A2\\"/></a:accent4><a:accent5><a:srgbClr val=\\"4BACC6\\"/></a:accent5><a:accent6><a:srgbClr val=\\"F79646\\"/></a:accent6><a:hlink><a:srgbClr val=\\"0000FF\\"/></a:hlink><a:folHlink><a:srgbClr val=\\"800080\\"/></a:folHlink></a:clrScheme><a:fontScheme name=\\"Office\\"><a:majorFont><a:latin typeface=\\"Poppins\\"/><a:ea typeface=\\"\\"/><a:cs typeface=\\"\\"/><a:font script=\\"Jpan\\" typeface=\\"\uFF2D\uFF33 \uFF30\u30B4\u30B7\u30C3\u30AF\\"/><a:font script=\\"Hang\\" typeface=\\"\uB9D1\uC740 \uACE0\uB515\\"/><a:font script=\\"Hans\\" typeface=\\"\u5B8B\u4F53\\"/><a:font script=\\"Hant\\" typeface=\\"\u65B0\u7D30\u660E\u9AD4\\"/><a:font script=\\"Arab\\" typeface=\\"Times New Roman\\"/><a:font script=\\"Hebr\\" typeface=\\"Times New Roman\\"/><a:font script=\\"Thai\\" typeface=\\"Angsana New\\"/><a:font script=\\"Ethi\\" typeface=\\"Nyala\\"/><a:font script=\\"Beng\\" typeface=\\"Vrinda\\"/><a:font script=\\"Gujr\\" typeface=\\"Shruti\\"/><a:font script=\\"Khmr\\" typeface=\\"MoolBoran\\"/><a:font script=\\"Knda\\" typeface=\\"Tunga\\"/><a:font script=\\"Guru\\" typeface=\\"Raavi\\"/><a:font script=\\"Cans\\" typeface=\\"Euphemia\\"/><a:font script=\\"Cher\\" typeface=\\"Plantagenet Cherokee\\"/><a:font script=\\"Yiii\\" typeface=\\"Microsoft Yi Baiti\\"/><a:font script=\\"Tibt\\" typeface=\\"Microsoft Himalaya\\"/><a:font script=\\"Thaa\\" typeface=\\"MV Boli\\"/><a:font script=\\"Deva\\" typeface=\\"Mangal\\"/><a:font script=\\"Telu\\" typeface=\\"Gautami\\"/><a:font script=\\"Taml\\" typeface=\\"Latha\\"/><a:font script=\\"Syrc\\" typeface=\\"Estrangelo Edessa\\"/><a:font script=\\"Orya\\" typeface=\\"Kalinga\\"/><a:font script=\\"Mlym\\" typeface=\\"Kartika\\"/><a:font script=\\"Laoo\\" typeface=\\"DokChampa\\"/><a:font script=\\"Sinh\\" typeface=\\"Iskoola Pota\\"/><a:font script=\\"Mong\\" typeface=\\"Mongolian Baiti\\"/><a:font script=\\"Viet\\" typeface=\\"Times New Roman\\"/><a:font script=\\"Uigh\\" typeface=\\"Microsoft Uighur\\"/><a:font script=\\"Geor\\" typeface=\\"Sylfaen\\"/></a:majorFont><a:minorFont><a:latin typeface=\\"Poppins\\"/><a:ea typeface=\\"\\"/><a:cs typeface=\\"\\"/><a:font script=\\"Jpan\\" typeface=\\"\uFF2D\uFF33 \uFF30\u30B4\u30B7\u30C3\u30AF\\"/><a:font script=\\"Hang\\" typeface=\\"\uB9D1\uC740 \uACE0\uB515\\"/><a:font script=\\"Hans\\" typeface=\\"\u5B8B\u4F53\\"/><a:font script=\\"Hant\\" typeface=\\"\u65B0\u7D30\u660E\u9AD4\\"/><a:font script=\\"Arab\\" typeface=\\"Arial\\"/><a:font script=\\"Hebr\\" typeface=\\"Arial\\"/><a:font script=\\"Thai\\" typeface=\\"Cordia New\\"/><a:font script=\\"Ethi\\" typeface=\\"Nyala\\"/><a:font script=\\"Beng\\" typeface=\\"Vrinda\\"/><a:font script=\\"Gujr\\" typeface=\\"Shruti\\"/><a:font script=\\"Khmr\\" typeface=\\"DaunPenh\\"/><a:font script=\\"Knda\\" typeface=\\"Tunga\\"/><a:font script=\\"Guru\\" typeface=\\"Raavi\\"/><a:font script=\\"Cans\\" typeface=\\"Euphemia\\"/><a:font script=\\"Cher\\" typeface=\\"Plantagenet Cherokee\\"/><a:font script=\\"Yiii\\" typeface=\\"Microsoft Yi Baiti\\"/><a:font script=\\"Tibt\\" typeface=\\"Microsoft Himalaya\\"/><a:font script=\\"Thaa\\" typeface=\\"MV Boli\\"/><a:font script=\\"Deva\\" typeface=\\"Mangal\\"/><a:font script=\\"Telu\\" typeface=\\"Gautami\\"/><a:font script=\\"Taml\\" typeface=\\"Latha\\"/><a:font script=\\"Syrc\\" typeface=\\"Estrangelo Edessa\\"/><a:font script=\\"Orya\\" typeface=\\"Kalinga\\"/><a:font script=\\"Mlym\\" typeface=\\"Kartika\\"/><a:font script=\\"Laoo\\" typeface=\\"DokChampa\\"/><a:font script=\\"Sinh\\" typeface=\\"Iskoola Pota\\"/><a:font script=\\"Mong\\" typeface=\\"Mongolian Baiti\\"/><a:font script=\\"Viet\\" typeface=\\"Arial\\"/><a:font script=\\"Uigh\\" typeface=\\"Microsoft Uighur\\"/><a:font script=\\"Geor\\" typeface=\\"Sylfaen\\"/></a:minorFont></a:fontScheme><a:fmtScheme name=\\"Office\\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\\"phClr\\"/></a:solidFill><a:gradFill rotWithShape=\\"1\\"><a:gsLst><a:gs pos=\\"0\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"50000\\"/><a:satMod val=\\"300000\\"/></a:schemeClr></a:gs><a:gs pos=\\"35000\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"37000\\"/><a:satMod val=\\"300000\\"/></a:schemeClr></a:gs><a:gs pos=\\"100000\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"15000\\"/><a:satMod val=\\"350000\\"/></a:schemeClr></a:gs></a:gsLst><a:lin ang=\\"16200000\\" scaled=\\"1\\"/></a:gradFill><a:gradFill rotWithShape=\\"1\\"><a:gsLst><a:gs pos=\\"0\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"100000\\"/><a:shade val=\\"100000\\"/><a:satMod val=\\"130000\\"/></a:schemeClr></a:gs><a:gs pos=\\"100000\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"50000\\"/><a:shade val=\\"100000\\"/><a:satMod val=\\"350000\\"/></a:schemeClr></a:gs></a:gsLst><a:lin ang=\\"16200000\\" scaled=\\"0\\"/></a:gradFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\\"9525\\" cap=\\"flat\\" cmpd=\\"sng\\" algn=\\"ctr\\"><a:solidFill><a:schemeClr val=\\"phClr\\"><a:shade val=\\"95000\\"/><a:satMod val=\\"105000\\"/></a:schemeClr></a:solidFill><a:prstDash val=\\"solid\\"/></a:ln><a:ln w=\\"25400\\" cap=\\"flat\\" cmpd=\\"sng\\" algn=\\"ctr\\"><a:solidFill><a:schemeClr val=\\"phClr\\"/></a:solidFill><a:prstDash val=\\"solid\\"/></a:ln><a:ln w=\\"38100\\" cap=\\"flat\\" cmpd=\\"sng\\" algn=\\"ctr\\"><a:solidFill><a:schemeClr val=\\"phClr\\"/></a:solidFill><a:prstDash val=\\"solid\\"/></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst><a:outerShdw blurRad=\\"40000\\" dist=\\"20000\\" dir=\\"5400000\\" rotWithShape=\\"0\\"><a:srgbClr val=\\"000000\\"><a:alpha val=\\"38000\\"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw blurRad=\\"40000\\" dist=\\"23000\\" dir=\\"5400000\\" rotWithShape=\\"0\\"><a:srgbClr val=\\"000000\\"><a:alpha val=\\"35000\\"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw blurRad=\\"40000\\" dist=\\"23000\\" dir=\\"5400000\\" rotWithShape=\\"0\\"><a:srgbClr val=\\"000000\\"><a:alpha val=\\"35000\\"/></a:srgbClr></a:outerShdw></a:effectLst><a:scene3d><a:camera prst=\\"orthographicFront\\"><a:rot lat=\\"0\\" lon=\\"0\\" rev=\\"0\\"/></a:camera><a:lightRig rig=\\"threePt\\" dir=\\"t\\"><a:rot lat=\\"0\\" lon=\\"0\\" rev=\\"1200000\\"/></a:lightRig></a:scene3d><a:sp3d><a:bevelT w=\\"63500\\" h=\\"25400\\"/></a:sp3d></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\\"phClr\\"/></a:solidFill><a:gradFill rotWithShape=\\"1\\"><a:gsLst><a:gs pos=\\"0\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"40000\\"/><a:satMod val=\\"350000\\"/></a:schemeClr></a:gs><a:gs pos=\\"40000\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"45000\\"/><a:shade val=\\"99000\\"/><a:satMod val=\\"350000\\"/></a:schemeClr></a:gs><a:gs pos=\\"100000\\"><a:schemeClr val=\\"phClr\\"><a:shade val=\\"20000\\"/><a:satMod val=\\"255000\\"/></a:schemeClr></a:gs></a:gsLst><a:path path=\\"circle\\"><a:fillToRect l=\\"50000\\" t=\\"-80000\\" r=\\"50000\\" b=\\"180000\\"/></a:path></a:gradFill><a:gradFill rotWithShape=\\"1\\"><a:gsLst><a:gs pos=\\"0\\"><a:schemeClr val=\\"phClr\\"><a:tint val=\\"80000\\"/><a:satMod val=\\"300000\\"/></a:schemeClr></a:gs><a:gs pos=\\"100000\\"><a:schemeClr val=\\"phClr\\"><a:shade val=\\"30000\\"/><a:satMod val=\\"200000\\"/></a:schemeClr></a:gs></a:gsLst><a:path path=\\"circle\\"><a:fillToRect l=\\"50000\\" t=\\"50000\\" r=\\"50000\\" b=\\"50000\\"/></a:path></a:gradFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults><a:spDef><a:spPr/><a:bodyPr/><a:lstStyle/><a:style><a:lnRef idx=\\"1\\"><a:schemeClr val=\\"accent1\\"/></a:lnRef><a:fillRef idx=\\"3\\"><a:schemeClr val=\\"accent1\\"/></a:fillRef><a:effectRef idx=\\"2\\"><a:schemeClr val=\\"accent1\\"/></a:effectRef><a:fontRef idx=\\"minor\\"><a:schemeClr val=\\"lt1\\"/></a:fontRef></a:style></a:spDef><a:lnDef><a:spPr/><a:bodyPr/><a:lstStyle/><a:style><a:lnRef idx=\\"2\\"><a:schemeClr val=\\"accent1\\"/></a:lnRef><a:fillRef idx=\\"0\\"><a:schemeClr val=\\"accent1\\"/></a:fillRef><a:effectRef idx=\\"1\\"><a:schemeClr val=\\"accent1\\"/></a:effectRef><a:fontRef idx=\\"minor\\"><a:schemeClr val=\\"tx1\\"/></a:fontRef></a:style></a:lnDef></a:objectDefaults><a:extraClrSchemeLst/></a:theme>"};
 `,`/* pay_online.js */
 /**
  * Everstone CRM 2.2 \u2014 online payments: bKash (tokenized checkout) and SSLCommerz (cards, mobile banking, net banking).
@@ -8937,6 +9297,14 @@ var PayOnline = (function () {
 (function () {
   function add(name, level, company, fn) { ROUTES[name] = { level: level, company: company, fn: fn }; }
   add('share.pay', 'public', false, function (ctx, a) { return PayOnline.start(a); });
+  // the client portal's "Pay" button: the invoice's own page (bKash / card when turned on, else the payment details)
+  add('portal.payLink', 'client', true, function (ctx, a) {
+    var cid = Portal.clientIdFor(ctx, a);
+    var row = DB.get(ctx.ssId, 'Invoices', String(a.invoice_id || ''));
+    if (!row || row.deleted_at || row.client_id !== cid || row.kind !== 'invoice' || row.status === 'draft' || row.status === 'cancelled') { var e = new Error('That invoice is not yours.'); e.code = 'FORBIDDEN'; throw e; }
+    var url = Documents.share(Object.assign({}, ctx, { role: 'editor' }), { kind: 'invoice', id: row.id }).url;
+    return { url: url, online: PayOnline.on(ctx) };
+  });
   add('pay.settings', 'admin', true, function (ctx) { return PayOnline.settings(ctx); });
   add('pay.saveSettings', 'admin', true, function (ctx, a) { return PayOnline.saveSettings(ctx, a); });
   add('pay.test', 'admin', true, function (ctx, a) { return PayOnline.test(ctx, a); });
@@ -9327,7 +9695,7 @@ var Portal = (function () {
     }).filter(Boolean);
   }
 
-  return { get: get, message: message, receiptPdf: receiptPdf, statementPdf: statementPdf, logins: logins, invoicePdf: invoicePdf, decideQuote: decideQuote };
+  return { clientIdFor: clientIdFor, get: get, message: message, receiptPdf: receiptPdf, statementPdf: statementPdf, logins: logins, invoicePdf: invoicePdf, decideQuote: decideQuote };
 })();
 
 /** Team member ("staff") screen: my tasks. Works for every team role, not only staff. */
@@ -11486,7 +11854,7 @@ var AccessGuard = (function () {
   function check(ctx, method, route, args) {
     if (ctx.viewAs) {
       if (QUIET[method]) return 'skip';
-      if (method === 'docs.export' && (args.share || ['pdf', 'html', 'csv'].indexOf(String(args.format || '').toLowerCase()) < 0)) throw forbidden('While viewing as someone, only PDF, HTML and CSV can be downloaded.');
+      if (method === 'docs.export' && (args.share || ['pdf', 'html', 'csv', 'docx', 'pptx'].indexOf(String(args.format || '').toLowerCase()) < 0)) throw forbidden('While viewing as someone, documents can be downloaded (PDF, Word, PowerPoint, HTML, CSV) but nothing is saved in Drive.');
       if (!(READ_EXACT[method] || READ.test(method))) throw forbidden('You are viewing the app as ' + (ctx.user.display_name || ctx.username) + ' \u2014 nothing can be changed. Press \u201CBack to me\u201D at the top.');
     }
     if (!ctx.companyId || ctx.isSuper || ctx.role === 'admin' || ctx.role === 'client' || !ctx.role) return 'ok';
@@ -14979,7 +15347,8 @@ var App = (function () {
       'View as: the owner sees the app exactly as a team member or client sees it (read-only, with \u201CBack to me\u201D).',
       'Team & access: a roles & features matrix, features for one person, and handing over ownership.',
       'AI agent: looks things up by itself and prepares tasks, leads, notes, draft invoices, reminders and payments \u2014 you press \u201CDo it\u201D. Several keys per AI connection.',
-      'Online payments: clients pay an invoice with bKash or a card (SSLCommerz) from the invoice link; the payment and receipt are recorded automatically.'] },
+      'Online payments: clients pay an invoice with bKash or a card (SSLCommerz) from the invoice link or the \u{1F4B3} Pay button in their portal; the payment and receipt are recorded automatically.',
+      'Word and PowerPoint are made by the app itself, in the same design as the PDF; Google Docs and Slides need no extra permission.'] },
     { v: '2.1.0', date: '2026-12-19', items: [
       'Invoices: To collect / Overdue / Part paid / Promised / Paid tabs; \u201C\u2713 Paid?\u201D (record the payment or only mark it paid, then the receipt), \u201C\u26A1 Paid in full today\u201D, the client\u2019s promise to pay with reminders, delete.',
       'Proposal & Service Agreement with BASIC, ADVANCED, PREMIUM and CUSTOM packages; tick the chosen one; the client chooses and signs online; then start the monthly invoice in one click. Every text is in Sales \u2192 Proposal template.',
@@ -15056,17 +15425,17 @@ var App = (function () {
   // Each section: id, who sees it ('all' | 'team' | 'admin' | 'client' | 'staff'), title and body in both languages.
   var S = [
     { id: 'start', who: 'team', t: ['\u09B6\u09C1\u09B0\u09C1 \u0995\u09B0\u09C1\u09A8 \u2014 \u098F\u0987 \u0985\u09CD\u09AF\u09BE\u09AA\u099F\u09BE \u0995\u09C0', 'Start here \u2014 what this app is'], b: [
-      \`<p>Everstone Ledger \u0986\u09AA\u09A8\u09BE\u09B0 \u098F\u099C\u09C7\u09A8\u09CD\u09B8\u09BF\u09B0 \u099F\u09BE\u0995\u09BE \u0986\u09B0 \u0995\u09CD\u09B2\u09BE\u09AF\u09BC\u09C7\u09A8\u09CD\u099F\u09C7\u09B0 \u09B9\u09BF\u09B8\u09BE\u09AC \u09B0\u09BE\u0996\u09C7: \u0995\u09CB\u09A8 \u0995\u09CD\u09B2\u09BE\u09AF\u09BC\u09C7\u09A8\u09CD\u099F \u0995\u09A4 \u09A6\u09BF\u09B2, \u0995\u09A4 \u09AC\u09BE\u0995\u09BF, \u0995\u09C7 \u099F\u09BE\u0995\u09BE \u09B9\u09BE\u09A4\u09C7 \u09B0\u09BE\u0996\u099B\u09C7, \u09AE\u09BE\u09B8 \u09B6\u09C7\u09B7\u09C7 \u0995\u09C7 \u0995\u09BE\u0995\u09C7 \u0995\u09A4 \u09A6\u09C7\u09AC\u09C7, \u09AB\u09BE\u09A8\u09CD\u09A1\u09C7 \u0995\u09A4 \u099C\u09AE\u09BE \u2014 \u09B8\u09AC \u098F\u0995 \u099C\u09BE\u09AF\u09BC\u0997\u09BE\u09AF\u09BC\u0964</p>
+      \`<p>Everstone CRM \u0986\u09AA\u09A8\u09BE\u09B0 \u098F\u099C\u09C7\u09A8\u09CD\u09B8\u09BF\u09B0 \u099F\u09BE\u0995\u09BE \u0986\u09B0 \u0995\u09CD\u09B2\u09BE\u09AF\u09BC\u09C7\u09A8\u09CD\u099F\u09C7\u09B0 \u09B9\u09BF\u09B8\u09BE\u09AC \u09B0\u09BE\u0996\u09C7: \u0995\u09CB\u09A8 \u0995\u09CD\u09B2\u09BE\u09AF\u09BC\u09C7\u09A8\u09CD\u099F \u0995\u09A4 \u09A6\u09BF\u09B2, \u0995\u09A4 \u09AC\u09BE\u0995\u09BF, \u0995\u09C7 \u099F\u09BE\u0995\u09BE \u09B9\u09BE\u09A4\u09C7 \u09B0\u09BE\u0996\u099B\u09C7, \u09AE\u09BE\u09B8 \u09B6\u09C7\u09B7\u09C7 \u0995\u09C7 \u0995\u09BE\u0995\u09C7 \u0995\u09A4 \u09A6\u09C7\u09AC\u09C7, \u09AB\u09BE\u09A8\u09CD\u09A1\u09C7 \u0995\u09A4 \u099C\u09AE\u09BE \u2014 \u09B8\u09AC \u098F\u0995 \u099C\u09BE\u09AF\u09BC\u0997\u09BE\u09AF\u09BC\u0964</p>
        <p><b>\u09A6\u09C1\u099F\u09CB \u0986\u09B2\u09BE\u09A6\u09BE \u099C\u09BF\u09A8\u09BF\u09B8 \u09AE\u09A8\u09C7 \u09B0\u09BE\u0996\u09C1\u09A8:</b></p>
        <ul><li><b>\u0985\u09CD\u09AF\u09BE\u09AA\u09C7\u09B0 \u09B2\u09BF\u0982\u0995</b> \u2014 \u099B\u09CB\u099F \u09B2\u09BF\u0982\u0995 <b>nayemyuzzaman.github.io/everstone-crm</b> (\u09AC\u09BE \u09B2\u09AE\u09CD\u09AC\u09BE script.google.com/\u2026/exec): \u098F\u099F\u09BE\u0987 \u09B8\u09AC\u09BE\u0987 \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09AC\u09C7\u0964 \u09B2\u09BF\u0982\u0995 \u09B8\u09AC\u09BE\u09B0 \u099C\u09A8\u09CD\u09AF \u0996\u09CB\u09B2\u09BE, \u0995\u09BF\u09A8\u09CD\u09A4\u09C1 <b>\u0987\u0989\u099C\u09BE\u09B0\u09A8\u09C7\u09AE \u0986\u09B0 \u09AA\u09BE\u09B8\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1 \u099B\u09BE\u09A1\u09BC\u09BE \u0995\u09C7\u0989 \u09AD\u09BF\u09A4\u09B0\u09C7 \u09A2\u09C1\u0995\u09A4\u09C7 \u09AA\u09BE\u09B0\u09AC\u09C7 \u09A8\u09BE</b>\u0964 \u0987\u0989\u099C\u09BE\u09B0 \u0986\u09AA\u09A8\u09BF (\u0985\u09CD\u09AF\u09BE\u09A1\u09AE\u09BF\u09A8) \u09AC\u09BE\u09A8\u09BF\u09AF\u09BC\u09C7 \u09A6\u09C7\u09AC\u09C7\u09A8\u0964</li>
        <li><b>GitHub</b> (github.com/nayemyuzzaman/everstone-ledger): \u098F\u0996\u09BE\u09A8\u09C7 \u09B6\u09C1\u09A7\u09C1 <b>\u0995\u09CB\u09A1</b> \u09B0\u09BE\u0996\u09BE \u0986\u099B\u09C7 \u2014 \u09AC\u09CD\u09AF\u09BE\u0995\u0986\u09AA \u0986\u09B0 \u09AD\u09AC\u09BF\u09B7\u09CD\u09AF\u09A4\u09C7 \u0986\u09AA\u09A1\u09C7\u099F\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF\u0964 \u0995\u09CB\u09A8\u09CB \u09A1\u09BE\u099F\u09BE \u09AC\u09BE \u09AA\u09BE\u09B8\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1 \u098F\u0996\u09BE\u09A8\u09C7 \u09A8\u09C7\u0987\u0964 \u09B8\u09BE\u09A7\u09BE\u09B0\u09A3 \u0987\u0989\u099C\u09BE\u09B0\u09A6\u09C7\u09B0 \u098F\u099F\u09BE \u09B2\u09BE\u0997\u09AC\u09C7 \u09A8\u09BE\u0964</li>
-       <li><b>\u09A1\u09BE\u099F\u09BE</b> \u09A5\u09BE\u0995\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09A8\u09BF\u099C\u09C7\u09B0 Google Drive-\u098F, Google Sheet \u09B9\u09BF\u09B8\u09C7\u09AC\u09C7 (\u09AB\u09CB\u09B2\u09CD\u09A1\u09BE\u09B0: Everstone Ledger)\u0964</li></ul>
+       <li><b>\u09A1\u09BE\u099F\u09BE</b> \u09A5\u09BE\u0995\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09A8\u09BF\u099C\u09C7\u09B0 Google Drive-\u098F, Google Sheet \u09B9\u09BF\u09B8\u09C7\u09AC\u09C7 (\u09AB\u09CB\u09B2\u09CD\u09A1\u09BE\u09B0: Everstone Ledger \u2014 \u0985\u09CD\u09AF\u09BE\u09AA\u09C7\u09B0 \u0986\u0997\u09C7\u09B0 \u09A8\u09BE\u09AE)\u0964</li></ul>
        <p>\u09AC\u09BE\u09AE \u09AA\u09BE\u09B6\u09C7\u09B0 \u09AE\u09C7\u09A8\u09C1 (\u09AE\u09CB\u09AC\u09BE\u0987\u09B2\u09C7 \u09A8\u09BF\u099A\u09C7 <span class="kbd">More</span>) \u09A5\u09C7\u0995\u09C7 \u09B8\u09AC \u09B8\u09CD\u0995\u09CD\u09B0\u09BF\u09A8\u09C7 \u09AF\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u0964 \u0989\u09AA\u09B0\u09C7 <span class="kbd">+ Add</span> \u09A6\u09BF\u09AF\u09BC\u09C7 \u09A8\u09A4\u09C1\u09A8 \u09AA\u09C7\u09AE\u09C7\u09A8\u09CD\u099F, \u0996\u09B0\u099A, \u0995\u09CD\u09B2\u09BE\u09AF\u09BC\u09C7\u09A8\u09CD\u099F \u09AC\u09BE \u099F\u09BE\u09B8\u09CD\u0995 \u09AF\u09CB\u0997 \u0995\u09B0\u09C1\u09A8\u0964</p>\`,
-      \`<p>Everstone Ledger keeps your agency's money and client records: what each client paid and still owes, who is holding cash, who pays whom at month end, and how much is in each fund.</p>
+      \`<p>Everstone CRM keeps your agency's money and client records: what each client paid and still owes, who is holding cash, who pays whom at month end, and how much is in each fund.</p>
        <p><b>Two different things:</b></p>
        <ul><li><b>The app link</b> \u2014 the short link <b>nayemyuzzaman.github.io/everstone-crm</b> (or the long script.google.com/\u2026/exec): this is what everyone uses. Anyone can open the link, but <b>nobody gets in without a username and password</b> that you (the admin) create.</li>
        <li><b>GitHub</b> (github.com/nayemyuzzaman/everstone-ledger): only the <b>code</b> is kept there, as a backup and for future updates. No data and no passwords. Normal users never need it.</li>
-       <li><b>Your data</b> lives in your own Google Drive as Google Sheets (folder: Everstone Ledger).</li></ul>
+       <li><b>Your data</b> lives in your own Google Drive as Google Sheets (folder: Everstone Ledger \u2014 the app's earlier name).</li></ul>
        <p>Use the menu on the left (on a phone: <span class="kbd">More</span> at the bottom). Use <span class="kbd">+ Add</span> at the top to add a payment, expense, client or task.</p>\`] },
 
     { id: 'roles', who: 'team', t: ['\u0995\u09C7 \u0995\u09C0 \u0995\u09B0\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7 (\u09B0\u09CB\u09B2)', 'Who can do what (roles)'], b: [
@@ -15222,7 +15591,7 @@ var App = (function () {
        <li>To upload, Claude gives you one Google login link \u2014 Allow and copy the address back, like today. The app link stays the same.</li></ol>\`] },
 
     { id: 'manual', who: 'admin', t: ['\u09A8\u09BF\u099C\u09C7 \u09B9\u09BE\u09A4\u09C7 \u0995\u09CB\u09A1 \u09AC\u09A6\u09B2\u09BE\u09A8\u09CB \u0993 \u09B2\u09BE\u0987\u09AD \u0995\u09B0\u09BE', 'Changing the code yourself'], b: [
-      \`<p><b>\u0995\u09CB\u09A1 \u0995\u09CB\u09A5\u09BE\u09AF\u09BC:</b> \u099A\u09B2\u09AE\u09BE\u09A8 \u0995\u09CB\u09A1 <b>script.google.com \u2192 Everstone Ledger</b>-\u098F (\u09AB\u09BE\u0987\u09B2: <code>.gs</code> = \u09B8\u09BE\u09B0\u09CD\u09AD\u09BE\u09B0, <code>.html</code> = \u09B8\u09CD\u0995\u09CD\u09B0\u09BF\u09A8)\u0964 \u09AE\u09C2\u09B2 \u0995\u09AA\u09BF \u0986\u09B0 \u0987\u09A4\u09BF\u09B9\u09BE\u09B8 GitHub-\u098F (<code>src/</code> \u09AB\u09CB\u09B2\u09CD\u09A1\u09BE\u09B0, <code>auth.js</code> = Apps Script-\u098F\u09B0 <code>auth.gs</code>)\u0964 Google Sheet-\u098F \u0995\u09CB\u09A8\u09CB \u0995\u09CB\u09A1 \u09A8\u09C7\u0987 \u2014 \u09B6\u09C1\u09A7\u09C1 \u09A1\u09BE\u099F\u09BE\u0964</p>
+      \`<p><b>\u0995\u09CB\u09A1 \u0995\u09CB\u09A5\u09BE\u09AF\u09BC:</b> \u099A\u09B2\u09AE\u09BE\u09A8 \u0995\u09CB\u09A1 <b>script.google.com \u2192 Everstone Ledger</b> (Apps Script \u09AA\u09CD\u09B0\u099C\u09C7\u0995\u09CD\u099F\u09C7\u09B0 \u09A8\u09BE\u09AE; \u0985\u09CD\u09AF\u09BE\u09AA\u09C7\u09B0 \u09A8\u09BE\u09AE \u098F\u0996\u09A8 Everstone CRM)-\u098F (\u09AB\u09BE\u0987\u09B2: <code>.gs</code> = \u09B8\u09BE\u09B0\u09CD\u09AD\u09BE\u09B0, <code>.html</code> = \u09B8\u09CD\u0995\u09CD\u09B0\u09BF\u09A8)\u0964 \u09AE\u09C2\u09B2 \u0995\u09AA\u09BF \u0986\u09B0 \u0987\u09A4\u09BF\u09B9\u09BE\u09B8 GitHub-\u098F (<code>src/</code> \u09AB\u09CB\u09B2\u09CD\u09A1\u09BE\u09B0, <code>auth.js</code> = Apps Script-\u098F\u09B0 <code>auth.gs</code>)\u0964 Google Sheet-\u098F \u0995\u09CB\u09A8\u09CB \u0995\u09CB\u09A1 \u09A8\u09C7\u0987 \u2014 \u09B6\u09C1\u09A7\u09C1 \u09A1\u09BE\u099F\u09BE\u0964</p>
        <ol><li>Apps Script-\u098F \u09AB\u09BE\u0987\u09B2 \u0996\u09C1\u09B2\u09C7 \u09AC\u09A6\u09B2\u09BE\u09A8 \u2192 <span class="kbd">Ctrl+S</span>\u0964</li>
        <li>\u09B2\u09BE\u0987\u09AD \u0995\u09B0\u09A4\u09C7: <span class="kbd">Deploy</span> \u2192 <span class="kbd">Manage deployments</span> \u2192 \u270F Edit \u2192 Version: <b>New version</b> \u2192 <span class="kbd">Deploy</span>\u0964 \u09B2\u09BF\u0982\u0995 \u098F\u0995\u0987 \u09A5\u09BE\u0995\u09C7\u0964</li>
        <li><b>\u0995\u0996\u09A8\u09CB \u201CNew deployment\u201D \u09A8\u09BE</b> \u2014 \u09A4\u09BE\u09A4\u09C7 \u09A8\u09A4\u09C1\u09A8 \u09B2\u09BF\u0982\u0995 \u09B9\u09AF\u09BC\u0964</li>
@@ -15297,7 +15666,7 @@ var App = (function () {
       // a client or team member reads their own section first
       if (A.role() === 'client') list.sort(function (a) { return a.id === 'portal-client' ? -1 : 1; });
       if (A.role() === 'staff') list.sort(function (a) { return a.id === 'staff' ? -1 : 1; });
-      v.innerHTML = String(html\`\${A.pageHead(li ? 'Help & guide' : '\u09B8\u09BE\u09B9\u09BE\u09AF\u09CD\u09AF \u0993 \u0997\u09BE\u0987\u09A1', li ? 'How to use Everstone Ledger, step by step.' : 'Everstone Ledger \u0995\u09C0\u09AD\u09BE\u09AC\u09C7 \u099A\u09BE\u09B2\u09BE\u09AC\u09C7\u09A8 \u2014 \u09A7\u09BE\u09AA\u09C7 \u09A7\u09BE\u09AA\u09C7\u0964',
+      v.innerHTML = String(html\`\${A.pageHead(li ? 'Help & guide' : '\u09B8\u09BE\u09B9\u09BE\u09AF\u09CD\u09AF \u0993 \u0997\u09BE\u0987\u09A1', li ? 'How to use Everstone CRM, step by step.' : 'Everstone CRM \u0995\u09C0\u09AD\u09BE\u09AC\u09C7 \u099A\u09BE\u09B2\u09BE\u09AC\u09C7\u09A8 \u2014 \u09A7\u09BE\u09AA\u09C7 \u09A7\u09BE\u09AA\u09C7\u0964',
         html\`<div class="pill-tabs"><button type="button" data-lang="bn" class="\${li ? '' : 'on'}">\u09AC\u09BE\u0982\u09B2\u09BE</button><button type="button" data-lang="en" class="\${li ? 'on' : ''}">English</button></div>\`)}
         <div class="grid" style="grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:16px" id="hpGrid">
           <nav class="card" style="align-self:start;padding:10px" aria-label="Help topics">\${list.map(function (s) { return html\`<a href="#" data-sec="\${s.id}" class="list-item" style="text-decoration:none;min-height:40px">\${s.t[li]}</a>\`; })}
@@ -16098,8 +16467,21 @@ var App = (function () {
             { label: 'Date', render: function (x) { return A.date(x.issue_date); } },
             { label: 'Total', money: true, key: 'total' },
             { label: 'Status', render: function (x) { var st = x.kind === 'invoice' && x.state === 'sent' ? ['To pay \xB7 due ' + A.date(x.due_date), 'info'] : (STATE[x.state] || [x.state, '']); return A.badge(x.kind === 'invoice' && x.balance && x.state !== 'paid' ? st[0] + (x.paid ? ' \xB7 ' + money(x.balance) + ' left' : '') : st[0], st[1]); } },
-            { label: '', render: function (x) { return html\`<div class="row nowrap" style="justify-content:flex-end">\${x.kind !== 'invoice' && x.state === 'sent' ? html\`<button class="btn sm primary" type="button" data-q="accepted" data-id="\${x.id}">Accept</button><button class="btn sm" type="button" data-q="declined" data-id="\${x.id}">Decline</button>\` : ''}<button class="btn sm" type="button" data-inv="\${x.id}">\${A.icon('doc', 16)} PDF</button></div>\`; } }]
+            { label: '', render: function (x) { return html\`<div class="row nowrap" style="justify-content:flex-end">\${x.kind !== 'invoice' && x.state === 'sent' ? html\`<button class="btn sm primary" type="button" data-q="accepted" data-id="\${x.id}">Accept</button><button class="btn sm" type="button" data-q="declined" data-id="\${x.id}">Decline</button>\` : ''}\${x.kind === 'invoice' && x.balance > 0 && x.state !== 'paid' && x.state !== 'cancelled' ? html\`<button class="btn sm primary" type="button" data-pay="\${x.id}">\u{1F4B3} Pay</button>\` : ''}<button class="btn sm" type="button" data-inv="\${x.id}">\${A.icon('doc', 16)} PDF</button></div>\`; } }]
         }));
+        $$('[data-pay]', v).forEach(function (b3) { b3.onclick = function () {
+          var x = this, demo = !!window.__demoViewer, w = demo ? null : window.open('', '_blank'); x.disabled = true; // opened now (a click), filled when the link is ready
+          A.rpc('portal.payLink', Object.assign({ invoice_id: x.getAttribute('data-pay') }, args)).then(function (r) {
+            if (demo) { // the demo has no real web address: show the client's invoice page right here
+              var fr = A.el('<iframe style="width:100%;height:72vh;border:1px solid var(--line);border-radius:12px;background:#edf5f9"></iframe>');
+              fr.srcdoc = window.__demoViewer.replace(/<\\?!=\\s*tokenJson\\s*\\?>/, JSON.stringify(r.url.split('d=')[1])).replace('<head>', '<head><script>window.google = parent.google;<\\/script>');
+              A.modal({ title: 'Your invoice', body: fr, wide: true });
+              return;
+            }
+            if (w) w.location.href = r.url; else window.location.href = r.url;
+          })
+            .catch(function (e) { if (w) w.close(); A.fail(e); }).then(function () { x.disabled = false; });
+        }; });
         $$('[data-inv]', v).forEach(function (b2) { b2.onclick = function () { var x = this; x.disabled = true; A.rpc('portal.invoicePdf', Object.assign({ invoice_id: x.getAttribute('data-inv') }, args)).then(A.download).catch(A.fail).then(function () { x.disabled = false; }); }; });
         $$('[data-q]', v).forEach(function (b2) {
           b2.onclick = function () {
@@ -18081,11 +18463,11 @@ var App = (function () {
   var FORMATS = [
     ['pdf', 'PDF', 'View, then download or print', '#b42318'],
     ['html', 'Web page (.html)', 'One file, opens in any browser, fonts inside', '#e66a1f'],
-    ['docx', 'Word (.docx)', 'Made by Google Docs, ready to send', '#2b579a'],
+    ['docx', 'Word (.docx)', 'Opens in Word, ready to send', '#2b579a'],
     ['gdoc', 'Google Docs', 'A Doc in your Drive \u2014 open and share', '#4285f4'],
     ['xlsx', 'Excel (.xlsx)', 'Made by Google Sheets', '#217346'],
     ['gsheet', 'Google Sheets', 'A Sheet in your Drive', '#0f9d58'],
-    ['pptx', 'PowerPoint (.pptx)', 'Slides, ready to present', '#d24726'],
+    ['pptx', 'PowerPoint (.pptx)', '16:9 slides, ready to present', '#d24726'],
     ['gslides', 'Google Slides', 'A presentation in your Drive', '#f4b400'],
     ['csv', 'CSV', 'The rows, for any spreadsheet', '#5b6478'],
     ['drive', 'PDF in Drive', 'Saved in Drive \u2192 Documents', '#1c2a5a'],
@@ -18098,9 +18480,9 @@ var App = (function () {
     o = o || {};
     var canLink = ['invoice', 'quote', 'agreement', 'proposal', 'receipt'].indexOf(kind) >= 0 && A.can('editor');
     var editor = A.can('editor') && !(S.boot && S.boot.viewAs);
-    var box = el(String(html\`<div class="stack-sm"><div class="fmt-grid">\${FORMATS.filter(function (f) { return (f[0] !== 'link' || canLink) && (editor || ['pdf', 'html', 'csv'].indexOf(f[0]) >= 0); }).map(function (f) {
+    var box = el(String(html\`<div class="stack-sm"><div class="fmt-grid">\${FORMATS.filter(function (f) { return (f[0] !== 'link' || canLink) && (editor || ['pdf', 'html', 'csv', 'docx', 'pptx'].indexOf(f[0]) >= 0); }).map(function (f) {
       return html\`<button class="fmt" type="button" data-f="\${f[0]}"><span class="ic" style="background:\${f[3]}">\${f[0] === 'gdoc' || f[0] === 'gsheet' || f[0] === 'gslides' ? 'G' : f[0].toUpperCase().slice(0, 4)}</span><span><b>\${f[1]}</b><small>\${f[2]}</small></span></button>\`; })}</div>
-      \${editor ? html\`<label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>\` : html\`<div class="tiny muted">Word, Excel, PowerPoint and Google files are made in the company Drive \u2014 an editor can make them.</div>\`}
+      \${editor ? html\`<label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>\` : html\`<div class="tiny muted">Excel and Google files are made in the company Drive \u2014 an editor can make them.</div>\`}
       <div class="tiny muted">Every format shows the same document, with the texts you changed in \u201CView &amp; edit\u201D. Google files are made in your Drive \u2192 Everstone CRM \u2192 \${S.boot.company ? S.boot.company.name : 'company'} \u2192 Documents.</div></div>\`));
     var m = A.modal({ title: 'Download / save the ' + (LABEL[kind] || 'document'), body: box, wide: true });
     box.addEventListener('click', function (e) {
@@ -18112,7 +18494,7 @@ var App = (function () {
         return;
       }
       if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (pf) { A.previewPdf(pf); }).catch(A.fail).then(function () { b.disabled = false; }); return; }
-      if (window.__demo && /^(gdoc|gsheet|gslides|docx|xlsx|pptx|drive)$/.test(f)) { A.toast('In the live app this makes a real ' + b.querySelector('b').textContent + ' in your Google Drive. (The demo has no Drive.)'); return; }
+      if (window.__demo && /^(gdoc|gsheet|gslides|xlsx|drive)$/.test(f)) { A.toast('In the live app this makes a real ' + b.querySelector('b').textContent + ' in your Google Drive. (The demo has no Drive.)'); return; }
       b.disabled = true; var old = b.querySelector('small').textContent; b.querySelector('small').textContent = 'Making it\u2026';
       A.rpc('docs.export', { kind: kind, id: id, format: f, share: share }).then(function (r) {
         if (r.base64) A.download(r, { direct: true });
@@ -18441,7 +18823,7 @@ var App = (function () {
               <div class="tiny muted" style="margin-top:6px">After saving in Google, wait 5 minutes before you try.</div></div></div>
             <div class="gstep"><span class="no">d</span><div><b>Data access</b> \u2014 nothing to add. Sign-in uses only your name, e-mail and profile picture (the basic \u201Copenid, email, profile\u201D). \${ext(con('auth/scopes'))}</div></div>
             <div class="gstep\${d.calendar.ok ? ' done' : ''}"><span class="no">e</span><div><b>Allow Google Calendar</b> \u2014 one time, after this update is installed. \${d.scriptId ? ext('https://script.google.com/home/projects/' + d.scriptId + '/edit', 'Open the Apps Script editor') : ''}
-              <div class="small muted">In the editor: at the top choose the function <b>authorizeGoogle</b> \u2192 press <b>\u25B7 Run</b> \u2192 <b>Review permissions</b> \u2192 choose your account \u2192 <b>Advanced \u2192 Go to Everstone (unsafe)</b> \u2192 <b>Allow</b>. Then press \u201CCheck again\u201D below.</div></div></div>
+              <div class="small muted">In the editor: on the left open the file <b>google.gs</b> (the list at the top only shows the functions of the open file) \u2192 at the top choose the function <b>authorizeGoogle</b> \u2192 press <b>\u25B7 Run</b> \u2192 <b>Review permissions</b> \u2192 choose your account \u2192 <b>Advanced \u2192 Go to Everstone (unsafe)</b> \u2192 <b>Allow</b>. Then press \u201CCheck again\u201D below.</div></div></div>
             <div class="gstep\${d.calendar.meet ? ' done' : ''}"><span class="no">f</span><div><b>Google Meet links</b> (optional). Usually on by itself. If new meetings come without a Meet link, turn on the Calendar API: \${ext(con('apis/library/calendar-json.googleapis.com'), 'Calendar API')}</div></div>
           </div>
 
@@ -22603,6 +22985,11 @@ input, select, textarea { border-radius: 10px !important; }
 .theme-card .mini { height: 64px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #fff; }
 .ws-row { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr auto; gap: 10px; align-items: center; }
 @media print { .topbar, .sidebar, .tabbar, .ask-fab, .demo-bar { display: none !important; } body { background: #fff; } }
+/* phones: the company and cycle pickers get their own row under the icons, readable at full width */
+@media (max-width: 560px) {
+  .topbar .in { flex-wrap: wrap; row-gap: 6px; }
+  .topbar #cycleSel, .topbar #companySel { order: 20; flex: 1 1 40%; min-width: 0; max-width: none; height: 36px; }
+}
 </style>
 `,viewer:`<!DOCTYPE html>
 <html lang="en">
@@ -23754,6 +24141,11 @@ input, select, textarea { border-radius: 10px !important; }
 .theme-card .mini { height: 64px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #fff; }
 .ws-row { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr auto; gap: 10px; align-items: center; }
 @media print { .topbar, .sidebar, .tabbar, .ask-fab, .demo-bar { display: none !important; } body { background: #fff; } }
+/* phones: the company and cycle pickers get their own row under the icons, readable at full width */
+@media (max-width: 560px) {
+  .topbar .in { flex-wrap: wrap; row-gap: 6px; }
+  .topbar #cycleSel, .topbar #companySel { order: 20; flex: 1 1 40%; min-width: 0; max-width: none; height: 36px; }
+}
 </style>
 
 </head>
@@ -27573,8 +27965,21 @@ var App = (function () {
             { label: 'Date', render: function (x) { return A.date(x.issue_date); } },
             { label: 'Total', money: true, key: 'total' },
             { label: 'Status', render: function (x) { var st = x.kind === 'invoice' && x.state === 'sent' ? ['To pay · due ' + A.date(x.due_date), 'info'] : (STATE[x.state] || [x.state, '']); return A.badge(x.kind === 'invoice' && x.balance && x.state !== 'paid' ? st[0] + (x.paid ? ' · ' + money(x.balance) + ' left' : '') : st[0], st[1]); } },
-            { label: '', render: function (x) { return html`<div class="row nowrap" style="justify-content:flex-end">${x.kind !== 'invoice' && x.state === 'sent' ? html`<button class="btn sm primary" type="button" data-q="accepted" data-id="${x.id}">Accept</button><button class="btn sm" type="button" data-q="declined" data-id="${x.id}">Decline</button>` : ''}<button class="btn sm" type="button" data-inv="${x.id}">${A.icon('doc', 16)} PDF</button></div>`; } }]
+            { label: '', render: function (x) { return html`<div class="row nowrap" style="justify-content:flex-end">${x.kind !== 'invoice' && x.state === 'sent' ? html`<button class="btn sm primary" type="button" data-q="accepted" data-id="${x.id}">Accept</button><button class="btn sm" type="button" data-q="declined" data-id="${x.id}">Decline</button>` : ''}${x.kind === 'invoice' && x.balance > 0 && x.state !== 'paid' && x.state !== 'cancelled' ? html`<button class="btn sm primary" type="button" data-pay="${x.id}">💳 Pay</button>` : ''}<button class="btn sm" type="button" data-inv="${x.id}">${A.icon('doc', 16)} PDF</button></div>`; } }]
         }));
+        $$('[data-pay]', v).forEach(function (b3) { b3.onclick = function () {
+          var x = this, demo = !!window.__demoViewer, w = demo ? null : window.open('', '_blank'); x.disabled = true; // opened now (a click), filled when the link is ready
+          A.rpc('portal.payLink', Object.assign({ invoice_id: x.getAttribute('data-pay') }, args)).then(function (r) {
+            if (demo) { // the demo has no real web address: show the client's invoice page right here
+              var fr = A.el('<iframe style="width:100%;height:72vh;border:1px solid var(--line);border-radius:12px;background:#edf5f9"></iframe>');
+              fr.srcdoc = window.__demoViewer.replace(/<\?!=\s*tokenJson\s*\?>/, JSON.stringify(r.url.split('d=')[1])).replace('<head>', '<head><script>window.google = parent.google;<\/script>');
+              A.modal({ title: 'Your invoice', body: fr, wide: true });
+              return;
+            }
+            if (w) w.location.href = r.url; else window.location.href = r.url;
+          })
+            .catch(function (e) { if (w) w.close(); A.fail(e); }).then(function () { x.disabled = false; });
+        }; });
         $$('[data-inv]', v).forEach(function (b2) { b2.onclick = function () { var x = this; x.disabled = true; A.rpc('portal.invoicePdf', Object.assign({ invoice_id: x.getAttribute('data-inv') }, args)).then(A.download).catch(A.fail).then(function () { x.disabled = false; }); }; });
         $$('[data-q]', v).forEach(function (b2) {
           b2.onclick = function () {
@@ -28118,7 +28523,8 @@ var App = (function () {
       'View as: the owner sees the app exactly as a team member or client sees it (read-only, with “Back to me”).',
       'Team & access: a roles & features matrix, features for one person, and handing over ownership.',
       'AI agent: looks things up by itself and prepares tasks, leads, notes, draft invoices, reminders and payments — you press “Do it”. Several keys per AI connection.',
-      'Online payments: clients pay an invoice with bKash or a card (SSLCommerz) from the invoice link; the payment and receipt are recorded automatically.'] },
+      'Online payments: clients pay an invoice with bKash or a card (SSLCommerz) from the invoice link or the 💳 Pay button in their portal; the payment and receipt are recorded automatically.',
+      'Word and PowerPoint are made by the app itself, in the same design as the PDF; Google Docs and Slides need no extra permission.'] },
     { v: '2.1.0', date: '2026-12-19', items: [
       'Invoices: To collect / Overdue / Part paid / Promised / Paid tabs; “✓ Paid?” (record the payment or only mark it paid, then the receipt), “⚡ Paid in full today”, the client’s promise to pay with reminders, delete.',
       'Proposal & Service Agreement with BASIC, ADVANCED, PREMIUM and CUSTOM packages; tick the chosen one; the client chooses and signs online; then start the monthly invoice in one click. Every text is in Sales → Proposal template.',
@@ -28195,17 +28601,17 @@ var App = (function () {
   // Each section: id, who sees it ('all' | 'team' | 'admin' | 'client' | 'staff'), title and body in both languages.
   var S = [
     { id: 'start', who: 'team', t: ['শুরু করুন — এই অ্যাপটা কী', 'Start here — what this app is'], b: [
-      `<p>Everstone Ledger আপনার এজেন্সির টাকা আর ক্লায়েন্টের হিসাব রাখে: কোন ক্লায়েন্ট কত দিল, কত বাকি, কে টাকা হাতে রাখছে, মাস শেষে কে কাকে কত দেবে, ফান্ডে কত জমা — সব এক জায়গায়।</p>
+      `<p>Everstone CRM আপনার এজেন্সির টাকা আর ক্লায়েন্টের হিসাব রাখে: কোন ক্লায়েন্ট কত দিল, কত বাকি, কে টাকা হাতে রাখছে, মাস শেষে কে কাকে কত দেবে, ফান্ডে কত জমা — সব এক জায়গায়।</p>
        <p><b>দুটো আলাদা জিনিস মনে রাখুন:</b></p>
        <ul><li><b>অ্যাপের লিংক</b> — ছোট লিংক <b>nayemyuzzaman.github.io/everstone-crm</b> (বা লম্বা script.google.com/…/exec): এটাই সবাই ব্যবহার করবে। লিংক সবার জন্য খোলা, কিন্তু <b>ইউজারনেম আর পাসওয়ার্ড ছাড়া কেউ ভিতরে ঢুকতে পারবে না</b>। ইউজার আপনি (অ্যাডমিন) বানিয়ে দেবেন।</li>
        <li><b>GitHub</b> (github.com/nayemyuzzaman/everstone-ledger): এখানে শুধু <b>কোড</b> রাখা আছে — ব্যাকআপ আর ভবিষ্যতে আপডেটের জন্য। কোনো ডাটা বা পাসওয়ার্ড এখানে নেই। সাধারণ ইউজারদের এটা লাগবে না।</li>
-       <li><b>ডাটা</b> থাকে আপনার নিজের Google Drive-এ, Google Sheet হিসেবে (ফোল্ডার: Everstone Ledger)।</li></ul>
+       <li><b>ডাটা</b> থাকে আপনার নিজের Google Drive-এ, Google Sheet হিসেবে (ফোল্ডার: Everstone Ledger — অ্যাপের আগের নাম)।</li></ul>
        <p>বাম পাশের মেনু (মোবাইলে নিচে <span class="kbd">More</span>) থেকে সব স্ক্রিনে যাওয়া যায়। উপরে <span class="kbd">+ Add</span> দিয়ে নতুন পেমেন্ট, খরচ, ক্লায়েন্ট বা টাস্ক যোগ করুন।</p>`,
-      `<p>Everstone Ledger keeps your agency's money and client records: what each client paid and still owes, who is holding cash, who pays whom at month end, and how much is in each fund.</p>
+      `<p>Everstone CRM keeps your agency's money and client records: what each client paid and still owes, who is holding cash, who pays whom at month end, and how much is in each fund.</p>
        <p><b>Two different things:</b></p>
        <ul><li><b>The app link</b> — the short link <b>nayemyuzzaman.github.io/everstone-crm</b> (or the long script.google.com/…/exec): this is what everyone uses. Anyone can open the link, but <b>nobody gets in without a username and password</b> that you (the admin) create.</li>
        <li><b>GitHub</b> (github.com/nayemyuzzaman/everstone-ledger): only the <b>code</b> is kept there, as a backup and for future updates. No data and no passwords. Normal users never need it.</li>
-       <li><b>Your data</b> lives in your own Google Drive as Google Sheets (folder: Everstone Ledger).</li></ul>
+       <li><b>Your data</b> lives in your own Google Drive as Google Sheets (folder: Everstone Ledger — the app's earlier name).</li></ul>
        <p>Use the menu on the left (on a phone: <span class="kbd">More</span> at the bottom). Use <span class="kbd">+ Add</span> at the top to add a payment, expense, client or task.</p>`] },
 
     { id: 'roles', who: 'team', t: ['কে কী করতে পারে (রোল)', 'Who can do what (roles)'], b: [
@@ -28361,7 +28767,7 @@ var App = (function () {
        <li>To upload, Claude gives you one Google login link — Allow and copy the address back, like today. The app link stays the same.</li></ol>`] },
 
     { id: 'manual', who: 'admin', t: ['নিজে হাতে কোড বদলানো ও লাইভ করা', 'Changing the code yourself'], b: [
-      `<p><b>কোড কোথায়:</b> চলমান কোড <b>script.google.com → Everstone Ledger</b>-এ (ফাইল: <code>.gs</code> = সার্ভার, <code>.html</code> = স্ক্রিন)। মূল কপি আর ইতিহাস GitHub-এ (<code>src/</code> ফোল্ডার, <code>auth.js</code> = Apps Script-এর <code>auth.gs</code>)। Google Sheet-এ কোনো কোড নেই — শুধু ডাটা।</p>
+      `<p><b>কোড কোথায়:</b> চলমান কোড <b>script.google.com → Everstone Ledger</b> (Apps Script প্রজেক্টের নাম; অ্যাপের নাম এখন Everstone CRM)-এ (ফাইল: <code>.gs</code> = সার্ভার, <code>.html</code> = স্ক্রিন)। মূল কপি আর ইতিহাস GitHub-এ (<code>src/</code> ফোল্ডার, <code>auth.js</code> = Apps Script-এর <code>auth.gs</code>)। Google Sheet-এ কোনো কোড নেই — শুধু ডাটা।</p>
        <ol><li>Apps Script-এ ফাইল খুলে বদলান → <span class="kbd">Ctrl+S</span>।</li>
        <li>লাইভ করতে: <span class="kbd">Deploy</span> → <span class="kbd">Manage deployments</span> → ✏ Edit → Version: <b>New version</b> → <span class="kbd">Deploy</span>। লিংক একই থাকে।</li>
        <li><b>কখনো “New deployment” না</b> — তাতে নতুন লিংক হয়।</li>
@@ -28436,7 +28842,7 @@ var App = (function () {
       // a client or team member reads their own section first
       if (A.role() === 'client') list.sort(function (a) { return a.id === 'portal-client' ? -1 : 1; });
       if (A.role() === 'staff') list.sort(function (a) { return a.id === 'staff' ? -1 : 1; });
-      v.innerHTML = String(html`${A.pageHead(li ? 'Help & guide' : 'সাহায্য ও গাইড', li ? 'How to use Everstone Ledger, step by step.' : 'Everstone Ledger কীভাবে চালাবেন — ধাপে ধাপে।',
+      v.innerHTML = String(html`${A.pageHead(li ? 'Help & guide' : 'সাহায্য ও গাইড', li ? 'How to use Everstone CRM, step by step.' : 'Everstone CRM কীভাবে চালাবেন — ধাপে ধাপে।',
         html`<div class="pill-tabs"><button type="button" data-lang="bn" class="${li ? '' : 'on'}">বাংলা</button><button type="button" data-lang="en" class="${li ? 'on' : ''}">English</button></div>`)}
         <div class="grid" style="grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:16px" id="hpGrid">
           <nav class="card" style="align-self:start;padding:10px" aria-label="Help topics">${list.map(function (s) { return html`<a href="#" data-sec="${s.id}" class="list-item" style="text-decoration:none;min-height:40px">${s.t[li]}</a>`; })}
@@ -31171,7 +31577,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
               <div class="tiny muted" style="margin-top:6px">After saving in Google, wait 5 minutes before you try.</div></div></div>
             <div class="gstep"><span class="no">d</span><div><b>Data access</b> — nothing to add. Sign-in uses only your name, e-mail and profile picture (the basic “openid, email, profile”). ${ext(con('auth/scopes'))}</div></div>
             <div class="gstep${d.calendar.ok ? ' done' : ''}"><span class="no">e</span><div><b>Allow Google Calendar</b> — one time, after this update is installed. ${d.scriptId ? ext('https://script.google.com/home/projects/' + d.scriptId + '/edit', 'Open the Apps Script editor') : ''}
-              <div class="small muted">In the editor: at the top choose the function <b>authorizeGoogle</b> → press <b>▷ Run</b> → <b>Review permissions</b> → choose your account → <b>Advanced → Go to Everstone (unsafe)</b> → <b>Allow</b>. Then press “Check again” below.</div></div></div>
+              <div class="small muted">In the editor: on the left open the file <b>google.gs</b> (the list at the top only shows the functions of the open file) → at the top choose the function <b>authorizeGoogle</b> → press <b>▷ Run</b> → <b>Review permissions</b> → choose your account → <b>Advanced → Go to Everstone (unsafe)</b> → <b>Allow</b>. Then press “Check again” below.</div></div></div>
             <div class="gstep${d.calendar.meet ? ' done' : ''}"><span class="no">f</span><div><b>Google Meet links</b> (optional). Usually on by itself. If new meetings come without a Meet link, turn on the Calendar API: ${ext(con('apis/library/calendar-json.googleapis.com'), 'Calendar API')}</div></div>
           </div>
 
@@ -32414,11 +32820,11 @@ var DocHtml = (function () {
   var FORMATS = [
     ['pdf', 'PDF', 'View, then download or print', '#b42318'],
     ['html', 'Web page (.html)', 'One file, opens in any browser, fonts inside', '#e66a1f'],
-    ['docx', 'Word (.docx)', 'Made by Google Docs, ready to send', '#2b579a'],
+    ['docx', 'Word (.docx)', 'Opens in Word, ready to send', '#2b579a'],
     ['gdoc', 'Google Docs', 'A Doc in your Drive — open and share', '#4285f4'],
     ['xlsx', 'Excel (.xlsx)', 'Made by Google Sheets', '#217346'],
     ['gsheet', 'Google Sheets', 'A Sheet in your Drive', '#0f9d58'],
-    ['pptx', 'PowerPoint (.pptx)', 'Slides, ready to present', '#d24726'],
+    ['pptx', 'PowerPoint (.pptx)', '16:9 slides, ready to present', '#d24726'],
     ['gslides', 'Google Slides', 'A presentation in your Drive', '#f4b400'],
     ['csv', 'CSV', 'The rows, for any spreadsheet', '#5b6478'],
     ['drive', 'PDF in Drive', 'Saved in Drive → Documents', '#1c2a5a'],
@@ -32431,9 +32837,9 @@ var DocHtml = (function () {
     o = o || {};
     var canLink = ['invoice', 'quote', 'agreement', 'proposal', 'receipt'].indexOf(kind) >= 0 && A.can('editor');
     var editor = A.can('editor') && !(S.boot && S.boot.viewAs);
-    var box = el(String(html`<div class="stack-sm"><div class="fmt-grid">${FORMATS.filter(function (f) { return (f[0] !== 'link' || canLink) && (editor || ['pdf', 'html', 'csv'].indexOf(f[0]) >= 0); }).map(function (f) {
+    var box = el(String(html`<div class="stack-sm"><div class="fmt-grid">${FORMATS.filter(function (f) { return (f[0] !== 'link' || canLink) && (editor || ['pdf', 'html', 'csv', 'docx', 'pptx'].indexOf(f[0]) >= 0); }).map(function (f) {
       return html`<button class="fmt" type="button" data-f="${f[0]}"><span class="ic" style="background:${f[3]}">${f[0] === 'gdoc' || f[0] === 'gsheet' || f[0] === 'gslides' ? 'G' : f[0].toUpperCase().slice(0, 4)}</span><span><b>${f[1]}</b><small>${f[2]}</small></span></button>`; })}</div>
-      ${editor ? html`<label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>` : html`<div class="tiny muted">Word, Excel, PowerPoint and Google files are made in the company Drive — an editor can make them.</div>`}
+      ${editor ? html`<label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>` : html`<div class="tiny muted">Excel and Google files are made in the company Drive — an editor can make them.</div>`}
       <div class="tiny muted">Every format shows the same document, with the texts you changed in “View &amp; edit”. Google files are made in your Drive → Everstone CRM → ${S.boot.company ? S.boot.company.name : 'company'} → Documents.</div></div>`));
     var m = A.modal({ title: 'Download / save the ' + (LABEL[kind] || 'document'), body: box, wide: true });
     box.addEventListener('click', function (e) {
@@ -32445,7 +32851,7 @@ var DocHtml = (function () {
         return;
       }
       if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (pf) { A.previewPdf(pf); }).catch(A.fail).then(function () { b.disabled = false; }); return; }
-      if (window.__demo && /^(gdoc|gsheet|gslides|docx|xlsx|pptx|drive)$/.test(f)) { A.toast('In the live app this makes a real ' + b.querySelector('b').textContent + ' in your Google Drive. (The demo has no Drive.)'); return; }
+      if (window.__demo && /^(gdoc|gsheet|gslides|xlsx|drive)$/.test(f)) { A.toast('In the live app this makes a real ' + b.querySelector('b').textContent + ' in your Google Drive. (The demo has no Drive.)'); return; }
       b.disabled = true; var old = b.querySelector('small').textContent; b.querySelector('small').textContent = 'Making it…';
       A.rpc('docs.export', { kind: kind, id: id, format: f, share: share }).then(function (r) {
         if (r.base64) A.download(r, { direct: true });

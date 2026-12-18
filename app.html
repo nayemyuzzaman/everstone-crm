@@ -583,6 +583,11 @@ input, select, textarea { border-radius: 10px !important; }
 .theme-card .mini { height: 64px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #fff; }
 .ws-row { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr auto; gap: 10px; align-items: center; }
 @media print { .topbar, .sidebar, .tabbar, .ask-fab, .demo-bar { display: none !important; } body { background: #fff; } }
+/* phones: the company and cycle pickers get their own row under the icons, readable at full width */
+@media (max-width: 560px) {
+  .topbar .in { flex-wrap: wrap; row-gap: 6px; }
+  .topbar #cycleSel, .topbar #companySel { order: 20; flex: 1 1 40%; min-width: 0; max-width: none; height: 36px; }
+}
 </style>
 
 </head>
@@ -593,7 +598,7 @@ input, select, textarea { border-radius: 10px !important; }
   <script>
     /* Company logo and colour for the very first screen (filled in by the server), so the page never flashes a plain "E". */
     window.EL_BRAND = ((window.EL_STATIC.info || {}).brand || null);
-    window.EL_BOOT = (function () { var i = window.EL_STATIC.info || {}; return { setup: i.setup !== false, brand: i.brand || null, version: "2.1.0", publicUrl: i.publicUrl || 'https://nayemyuzzaman.github.io/everstone-crm/', googleClientId: i.googleClientId || '', fast: true }; })();
+    window.EL_BOOT = (function () { var i = window.EL_STATIC.info || {}; return { setup: i.setup !== false, brand: i.brand || null, version: "2.2.0", publicUrl: i.publicUrl || 'https://nayemyuzzaman.github.io/everstone-crm/', googleClientId: i.googleClientId || '', fast: true }; })();
     (function () {
       var b = window.EL_BRAND, s = document.getElementById('bootSplash');
       if (!s) return;
@@ -1248,7 +1253,7 @@ var App = (function () {
     'collections.matrix': 1, 'recurringInvoices.list': 1, 'signatures.list': 1, 'activity.list': 1, 'reports.charges': 1, 'notifications.mine': 1,
     'kpi.scorecard': 1, 'kpi.mine': 1, 'kpi.team': 1, 'keywords.list': 1, 'workspaces.list': 1, 'workspace.mine': 1, 'history.mine': 1 };
   // Calls that read only (never clear the memory).
-  var READONLY = { 'batch': 1, 'invoices.lastUsed': 1, 'data.overview': 1, 'data.rows': 1, 'boot.info': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
+  var READONLY = { 'batch': 1, 'pay.settings': 1, 'pay.list': 1, 'agent.tools': 1, 'access.overview': 1, 'docs.export': 1, 'docs.forEdit': 1, 'invoices.lastUsed': 1, 'data.overview': 1, 'data.rows': 1, 'boot.info': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
     'users.loginLog': 1, 'invoices.fromBills': 1, 'invoices.pdf': 1, 'invoices.whatsapp': 1, 'reports.exportCycle': 1, 'reports.partnerPdf': 1, 'reports.yearlyPdf': 1,
     'reports.receiptPdf': 1, 'reports.statementPdf': 1, 'reports.voucherPdf': 1, 'portal.receiptPdf': 1, 'portal.statementPdf': 1, 'portal.invoicePdf': 1, 'ai.chat': 1,
     'presence.ping': 1, 'activity.heartbeat': 1, 'docs.pdf': 1, 'docs.model': 1, 'portal.docPdf': 1, 'work.payslip': 1, 'work.task': 1, 'history.record': 1, 'live.list': 1,
@@ -1872,6 +1877,7 @@ var App = (function () {
    */
   function allowed(def) {
     var lv = def.level || 'viewer';
+    if (S.boot && S.boot.hiddenViews && S.boot.hiddenViews.indexOf(def.name) >= 0) return false; // v2.2: turned off for this person
     if (lv === 'member') return true;
     if (lv === 'client') return role() === 'client' || can('editor');
     if (lv === 'team') return role() !== 'client';
@@ -2735,6 +2741,8 @@ var App = (function () {
         ${p.attachment_url ? html`<p style="margin-top:12px"><a href="${p.attachment_url}" target="_blank" rel="noopener">Open attached file</a></p>` : ''}`,
       buttons: [
         { label: 'Receipt PDF', onClick: function (c, b) { b.disabled = true; A.rpc('reports.receiptPdf', { payment_id: p.id }).then(A.download).catch(A.fail).then(function () { b.disabled = false; }); } },
+        A.docView ? { label: 'View & edit receipt', onClick: function (c) { c(); A.docView('receipt', p.id); } } : null,
+        A.docMenu ? { label: 'All formats…', onClick: function (c) { c(); A.docMenu('receipt', p.id); } } : null,
         p.client_id ? { label: 'WhatsApp thanks', onClick: function () { wa({ client_id: p.client_id, kind: 'thanks', payment_id: p.id, log: true }); } } : null,
         p.client_id && A.can('editor') ? { label: 'Email receipt', onClick: function (c, b) { emailReceipt(p, b); } } : null,
         p.invoice_id ? { label: 'Open invoice', onClick: function (c) { c(); A.go('/invoice/' + p.invoice_id); } } : null,
@@ -2804,6 +2812,8 @@ var App = (function () {
       body: html`<table class="tbl"><tbody>${rows.map(function (x) { return html`<tr><td class="muted">${x[0]}</td><td>${x[1]}</td></tr>`; })}</tbody></table>${e.attachment_url ? html`<p style="margin-top:12px"><a href="${e.attachment_url}" target="_blank" rel="noopener">Open attached file</a></p>` : ''}`,
       buttons: [
         { label: e.employee_id ? 'Salary slip PDF' : 'Voucher PDF', onClick: function (c, b) { b.disabled = true; A.rpc('reports.voucherPdf', { expense_id: e.id }).then(A.download).catch(A.fail).then(function () { b.disabled = false; }); } },
+        A.docView ? { label: 'View & edit', onClick: function (c) { c(); A.docView(e.employee_id ? 'salary' : 'voucher', e.id); } } : null,
+        A.docMenu ? { label: 'All formats…', onClick: function (c) { c(); A.docMenu(e.employee_id ? 'salary' : 'voucher', e.id); } } : null,
         canEdit && e.status === 'draft' ? { label: 'Confirm', onClick: function (c) { c(); A.rpc('expenses.confirmDrafts', { ids: [e.id] }).then(function () { A.toast('Confirmed.', { undo: true }); A.refresh(); }).catch(A.fail); } } : null,
         canEdit ? { label: 'Delete', cls: 'danger', onClick: function (c) { c(); delExpense(e); } } : null,
         canEdit ? { label: 'Edit', cls: 'primary', onClick: function (c) { c(); F.expense({ id: e.id, status: e.status, date: e.date, category: e.category, description: e.description, amount: A.moneyIn(e.amount), pool: e.pool, paid_by: e.paid_by, method: e.method, employee_id: e.employee_id, client_id: e.client_id, vendor: e.vendor, note: e.note, file: e.attachment_url }); } } : null
@@ -3329,6 +3339,7 @@ var App = (function () {
           A.popMenu(this, [
             ed ? { label: 'Edit client', icon: 'clients', onClick: function () { F.client(c, function () { A.refresh(); }); } } : null,
             { label: 'Statement PDF', icon: 'doc', onClick: function () { A.rpc('reports.statementPdf', { client_id: c.id }).then(A.download).catch(A.fail); } },
+            A.docMenu ? { label: 'Statement — all formats', icon: 'doc', onClick: function () { A.docMenu('statement', c.id); } } : null,
             { label: 'WhatsApp: next payment reminder', icon: 'wa', onClick: function () { A.wa({ client_id: c.id, kind: 'upcoming', log: true }); } },
             A.can('manager') ? { label: 'Write-off / discount / extra charge', icon: 'audit', onClick: function () { adjustment(c, d.services); } } : null,
             ed && d.services.some(function (s) { return s.plan === 'Project'; }) ? { label: 'Add project milestone', icon: 'tasks', onClick: function () { milestone(c, d.services); } } : null,
@@ -3648,20 +3659,32 @@ var App = (function () {
 
   // ============================================================== AI ==
   var chatLog = [];
+  function agentOn() { try { return localStorage.getItem('el_ai_agent') !== '0'; } catch (e) { return true; } }
   A.view('ai', {
     title: 'AI assistant', icon: 'ai', group: 'Insights',
     render: function (v, ctx) {
       var ready = A.S.boot.aiReady;
-      v.innerHTML = String(html`${A.pageHead('AI assistant', 'Ask anything about your money, clients and team. It reads your data but can never change it.', A.can('admin') ? html`<button class="btn" type="button" id="aiBrief">Run daily check now</button>` : '')}
+      v.innerHTML = String(html`${A.pageHead('AI assistant', 'Ask anything about your money, clients and team. As an agent it looks things up by itself and prepares changes — nothing changes until you press “Do it”.', A.can('admin') ? html`<button class="btn" type="button" id="aiBrief">Run daily check now</button>` : '')}
         ${!ready ? html`<div class="alert warn" style="margin-bottom:16px"><div>No AI connection yet. ${A.isSuper() ? html`Add one in <a href="#" data-go="/ai-connections">AI connections</a> (Claude, ChatGPT, Grok, Gemini, DeepSeek… any number).` : 'Ask the super admin to add one.'}</div></div>` : ''}
         <div class="card"><div class="chat" id="chat"></div>
           <form id="chatForm" class="row nowrap" style="margin-top:14px"><textarea name="q" placeholder="e.g. Who has not paid this month? How much did we spend on ads this year? কোন ক্লায়েন্টের পেমেন্ট বাকি?" style="min-height:48px;height:48px" aria-label="Your question"${raw(ready ? '' : ' disabled')}></textarea><button class="btn primary" type="submit"${raw(ready ? '' : ' disabled')} aria-label="Send">${A.icon('send')}</button></form>
-          <div class="row small" style="margin-top:10px;gap:6px">${['Who owes us money and since when?', 'Summarise this cycle in 5 lines', 'Which clients pay late most often?', 'What should I do today?'].map(function (s) { return html`<button type="button" class="btn sm" data-sugg="${s}"${raw(ready ? '' : ' disabled')}>${s}</button>`; })}</div>
+          <label class="small" style="margin-top:10px;display:flex;align-items:flex-start;gap:8px;cursor:pointer"><input type="checkbox" id="aiAgent" style="width:auto;min-height:0;margin-top:3px;flex:none" ${agentOn() ? 'checked' : ''}> <span><b>Agent mode</b> — looks up clients, invoices, tasks and money by itself, and can prepare tasks, leads, notes, draft invoices, reminders and payments for you to confirm.</span></label>
+          <div class="row small" style="margin-top:10px;gap:6px">${['Who owes us money? Prepare reminders.', 'Make a task for me to call the clients with overdue invoices tomorrow', 'Who owes us money and since when?', 'Summarise this cycle in 5 lines', 'Which clients pay late most often?', 'What should I do today?'].map(function (s) { return html`<button type="button" class="btn sm" data-sugg="${s}"${raw(ready ? '' : ' disabled')}>${s}</button>`; })}</div>
         </div>`);
       var box = $('#chat');
       function draw() {
-        box.innerHTML = chatLog.length ? chatLog.map(function (m) { return String(html`<div class="msg ${m.role === 'user' ? 'user' : 'ai'}">${m.content}${m.via ? html`<div class="tiny faint" style="margin-top:6px">via ${m.via}</div>` : ''}</div>`); }).join('') : '<div class="muted small">Ask a question in English or Bangla.</div>';
+        box.innerHTML = chatLog.length ? chatLog.map(function (m, mi) {
+          return String(html`<div class="msg ${m.role === 'user' ? 'user' : 'ai'}">${m.steps && m.steps.length ? html`<div class="ai-steps">${m.steps.map(function (st) { return html`<span class="ai-step ${st.ok ? '' : 'bad'}" title="${st.error || ''}">${st.kind === 'write' ? '✎' : '🔎'} ${st.tool.replace(/_/g, ' ')}${st.ok ? '' : ' ✕'}</span>`; })}</div>` : ''}${m.content}${(m.proposals || []).map(function (p, pi) { return html`<div class="ai-card ${p.state || ''}"><div class="t">${p.title}</div>${p.lines.map(function (l) { return html`<div class="small">${l}</div>`; })}
+              <div class="row" style="gap:6px;margin-top:8px">${p.state === 'done' ? html`<span class="small" style="color:#11683d">✓ Done</span>${p.open ? html` <a href="#" class="small" data-go="${p.open}">Open →</a>` : ''}` : p.state === 'skipped' ? html`<span class="small faint">Skipped</span>` : html`<button type="button" class="btn primary sm" data-doit="${mi + ':' + pi}">Do it</button><button type="button" class="btn sm" data-skip="${mi + ':' + pi}">Skip</button>`}${p.error ? html`<span class="small" style="color:#b42318">${p.error}</span>` : ''}</div></div>`; })}${m.via ? html`<div class="tiny faint" style="margin-top:6px">via ${m.via}</div>` : ''}</div>`);
+        }).join('') : '<div class="muted small">Ask a question in English or Bangla.</div>';
         box.scrollTop = box.scrollHeight;
+        $$('[data-doit]', box).forEach(function (b) { b.onclick = function () {
+          var ix = b.getAttribute('data-doit').split(':'), p = chatLog[+ix[0]].proposals[+ix[1]];
+          b.disabled = true; b.textContent = 'Doing…';
+          A.rpc(p.route, p.args).then(function () { p.state = 'done'; p.error = ''; A.rpc('agent.done', { tool: p.tool, title: p.title }, { quiet: true }).catch(function () {}); A.toast(p.title + ' — done.'); })
+            .catch(function (e) { p.error = e.message; }).then(draw);
+        }; });
+        $$('[data-skip]', box).forEach(function (b) { b.onclick = function () { var ix = b.getAttribute('data-skip').split(':'); chatLog[+ix[0]].proposals[+ix[1]].state = 'skipped'; draw(); }; });
       }
       function ask(q) {
         if (!q.trim()) return;
@@ -3669,11 +3692,12 @@ var App = (function () {
         chatLog.push({ role: 'assistant', content: 'Thinking…', pending: true });
         draw();
         var f = $('#chatForm'); f.q.value = ''; f.q.disabled = true;
-        A.rpc('ai.chat', { messages: chatLog.filter(function (m) { return !m.pending; }).map(function (m) { return { role: m.role, content: m.content }; }) }).then(function (r) {
-          chatLog.pop(); chatLog.push({ role: 'assistant', content: r.reply, via: r.via });
+        A.rpc(agentOn() ? 'agent.chat' : 'ai.chat', { messages: chatLog.filter(function (m) { return !m.pending; }).map(function (m) { return { role: m.role, content: m.content }; }) }).then(function (r) {
+          chatLog.pop(); chatLog.push({ role: 'assistant', content: r.reply, via: r.via, steps: r.steps, proposals: r.proposals });
         }).catch(function (e) { chatLog.pop(); chatLog.push({ role: 'assistant', content: 'Sorry — ' + e.message }); }).then(function () { if ($('#chatForm')) { draw(); $('#chatForm').q.disabled = false; $('#chatForm').q.focus(); } });
       }
       $('#chatForm').onsubmit = function (e) { e.preventDefault(); ask(this.q.value); };
+      $('#aiAgent').onchange = function () { try { localStorage.setItem('el_ai_agent', this.checked ? '1' : '0'); } catch (e) { /* ignore */ } };
       $('#chatForm').q.onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(this.value); } };
       $$('[data-sugg]', v).forEach(function (b) { b.onclick = function () { ask(b.getAttribute('data-sugg')); }; });
       if ($('#aiBrief')) $('#aiBrief').onclick = function () {
@@ -4021,7 +4045,7 @@ var App = (function () {
       return Promise.all([A.rpc('users.list'), A.rpc('users.loginLog', { limit: 100 })]).then(function (res) {
         if (!ctx.alive()) return;
         var users = res[0], log = res[1];
-        v.innerHTML = String(html`${A.pageHead('Users', 'Who can log in, and what each person can do.', html`<button class="btn" type="button" data-go="/help/roles">${A.icon('help')} Roles explained</button><button class="btn primary" type="button" id="uAdd">${A.icon('plus')} User</button>`)}
+        v.innerHTML = String(html`${A.pageHead('Users', 'Who can log in, and what each person can do.', html`<button class="btn" type="button" data-go="/help/roles">${A.icon('help')} Roles explained</button><button class="btn" type="button" data-go="/access">${A.icon('users')} Team & access</button><button class="btn primary" type="button" id="uAdd">${A.icon('plus')} User</button>`)}
           <div class="stack"><div class="card" style="padding:8px 10px" id="uList"></div>
           <div class="card"><h3>Recent logins</h3><div id="uLog"></div></div></div>`);
         $('#uList').appendChild(A.table({
@@ -4070,6 +4094,8 @@ var App = (function () {
         !u.is_super ? { label: 'Change role', onClick: function (c) { c(); A.form({ title: 'Role of ' + u.display_name, values: { role: u.role || 'viewer', client_id: u.client_id || '', partner_id: (u.memberships.filter(function (m) { return m.company_id === A.S.company; })[0] || {}).partner_id || '' }, wide: true, fields: [{ name: 'role', label: 'Role', type: 'select', options: ROLE_OPTIONS, full: true }, { name: 'client_id', label: 'Which client?', type: 'select', options: A.clientOptions(true), empty: '— choose —', show: function (x) { return x.role === 'client'; } }, { name: 'partner_id', label: 'Partner', type: 'select', options: A.holderOptions(false, true), empty: 'Not a partner', show: function (x) { return x.role !== 'client' && x.role !== 'staff'; } }], onSubmit: function (x) { return A.rpc('users.update', { id: u.id, role: x.role, partner_id: x.partner_id || '', client_id: x.client_id || '' }).then(function () { A.toast('Role changed.'); A.refresh(); }); } }); } } : null,
         { label: 'Login code & email', onClick: function (c) { c(); A.form({ title: 'Login safety for ' + u.display_name, values: { otp_mode: u.otp_mode || '', email: u.email || '' }, intro: 'With a login code, a password alone is not enough: a 6-digit code is emailed at every login (a device can be remembered for 30 days).', fields: [{ name: 'email', label: 'Email', type: 'email' }, { name: 'otp_mode', label: 'Login code', type: 'select', options: A.OTP_OPTIONS }, { name: 'forget', label: 'Forget remembered devices (ask for a code again everywhere)', type: 'checkbox', full: true }], onSubmit: function (x) { return A.rpc('users.update', { id: u.id, email: x.email, otp_mode: x.otp_mode, forget_devices: !!x.forget }).then(function () { A.toast('Saved.'); A.refresh(); }); } }); } },
         A.isSuper() ? { label: 'Other companies', onClick: function (c) { c(); companyAccess(u); } } : null,
+        A.isSuper() && !me && A.viewAs ? { label: '👁 View as', onClick: function (c) { c(); A.viewAs(u); } } : null,
+        A.isSuper() && !u.is_super && u.role !== 'client' && u.role !== 'admin' ? { label: 'Features', onClick: function (c) { c(); A.go('/access'); } } : null,
         u.locked ? { label: 'Unlock', onClick: function (c) { c(); A.rpc('users.update', { id: u.id, unlock: true }).then(function () { A.toast('Unlocked.'); A.refresh(); }).catch(A.fail); } } : null,
         !me ? { label: 'Reset password', onClick: function (c) { c(); A.confirm({ title: 'Reset password for ' + u.display_name + '?', text: 'Their old password stops working and they are logged out everywhere.', ok: 'Reset' }).then(function (ok) { if (ok) A.rpc('users.resetPassword', { id: u.id }).then(function (r) { showPassword('New temporary password', u.username, r.tempPassword); A.refresh(); }).catch(A.fail); }); } } : null,
         !me ? { label: u.status === 'disabled' ? 'Enable' : 'Disable', cls: u.status === 'disabled' ? '' : 'danger', onClick: function (c) { c(); A.rpc('users.update', { id: u.id, status: u.status === 'disabled' ? 'active' : 'disabled' }).then(function () { A.toast('Saved.'); A.refresh(); }).catch(A.fail); } } : null
@@ -4247,6 +4273,8 @@ var App = (function () {
               { name: 'name', label: 'Name', required: true }, { name: 'base_url', label: 'API address', required: true, full: true },
               { name: 'model', label: 'Model', required: true }, { name: 'effort', label: 'Effort (Claude only: low, medium, high)', show: function (x) { return x.provider === 'anthropic'; } },
               { name: 'api_key', label: c.id ? 'New API key (leave empty to keep ' + (c.key_hint || 'none') + ')' : 'API key', type: 'password', autocomplete: 'off', full: true, required: !c.id },
+              { name: 'extra_keys', label: 'Extra keys for this connection (optional, one per line)' + (c.keyCount > 1 ? ' — ' + (c.keyCount - 1) + ' saved' : ''), type: 'textarea', autocomplete: 'off', full: true, help: 'If one key runs out of credit or hits its limit, the next key is used automatically. Keys are kept in Script Properties, never in the Sheet.' },
+              c.keyCount > 1 ? { name: 'clear_extra_keys', label: 'Remove the saved extra keys', type: 'checkbox', full: true } : null,
               { name: 'priority', label: 'Priority (1 = first)', type: 'number', min: 1 }, { name: 'enabled', label: 'Enabled', type: 'checkbox' }, { name: 'note', label: 'Note', full: true }
             ],
             extraButtons: c.id ? [{ label: 'Delete', cls: 'danger', onClick: function (close) { close(); A.confirm({ title: 'Delete ' + c.name + '?', ok: 'Delete', danger: true }).then(function (ok) { if (ok) A.rpc('ai.connections.delete', { id: c.id }).then(function () { A.toast('Deleted.'); A.reloadBoot(); }).catch(A.fail); }); } }] : [],
@@ -4379,8 +4407,21 @@ var App = (function () {
             { label: 'Date', render: function (x) { return A.date(x.issue_date); } },
             { label: 'Total', money: true, key: 'total' },
             { label: 'Status', render: function (x) { var st = x.kind === 'invoice' && x.state === 'sent' ? ['To pay · due ' + A.date(x.due_date), 'info'] : (STATE[x.state] || [x.state, '']); return A.badge(x.kind === 'invoice' && x.balance && x.state !== 'paid' ? st[0] + (x.paid ? ' · ' + money(x.balance) + ' left' : '') : st[0], st[1]); } },
-            { label: '', render: function (x) { return html`<div class="row nowrap" style="justify-content:flex-end">${x.kind !== 'invoice' && x.state === 'sent' ? html`<button class="btn sm primary" type="button" data-q="accepted" data-id="${x.id}">Accept</button><button class="btn sm" type="button" data-q="declined" data-id="${x.id}">Decline</button>` : ''}<button class="btn sm" type="button" data-inv="${x.id}">${A.icon('doc', 16)} PDF</button></div>`; } }]
+            { label: '', render: function (x) { return html`<div class="row nowrap" style="justify-content:flex-end">${x.kind !== 'invoice' && x.state === 'sent' ? html`<button class="btn sm primary" type="button" data-q="accepted" data-id="${x.id}">Accept</button><button class="btn sm" type="button" data-q="declined" data-id="${x.id}">Decline</button>` : ''}${x.kind === 'invoice' && x.balance > 0 && x.state !== 'paid' && x.state !== 'cancelled' ? html`<button class="btn sm primary" type="button" data-pay="${x.id}">💳 Pay</button>` : ''}<button class="btn sm" type="button" data-inv="${x.id}">${A.icon('doc', 16)} PDF</button></div>`; } }]
         }));
+        $$('[data-pay]', v).forEach(function (b3) { b3.onclick = function () {
+          var x = this, demo = !!window.__demoViewer, w = demo ? null : window.open('', '_blank'); x.disabled = true; // opened now (a click), filled when the link is ready
+          A.rpc('portal.payLink', Object.assign({ invoice_id: x.getAttribute('data-pay') }, args)).then(function (r) {
+            if (demo) { // the demo has no real web address: show the client's invoice page right here
+              var fr = A.el('<iframe style="width:100%;height:72vh;border:1px solid var(--line);border-radius:12px;background:#edf5f9"></iframe>');
+              fr.srcdoc = window.__demoViewer.replace(/<\?!=\s*tokenJson\s*\?>/, JSON.stringify(r.url.split('d=')[1])).replace('<head>', '<head><script>window.google = parent.google;<\/script>');
+              A.modal({ title: 'Your invoice', body: fr, wide: true });
+              return;
+            }
+            if (w) w.location.href = r.url; else window.location.href = r.url;
+          })
+            .catch(function (e) { if (w) w.close(); A.fail(e); }).then(function () { x.disabled = false; });
+        }; });
         $$('[data-inv]', v).forEach(function (b2) { b2.onclick = function () { var x = this; x.disabled = true; A.rpc('portal.invoicePdf', Object.assign({ invoice_id: x.getAttribute('data-inv') }, args)).then(A.download).catch(A.fail).then(function () { x.disabled = false; }); }; });
         $$('[data-q]', v).forEach(function (b2) {
           b2.onclick = function () {
@@ -4918,6 +4959,14 @@ var App = (function () {
 
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
+    { v: '2.2.0', date: '2026-12-20', items: [
+      'Every document in every format: PDF, HTML, Google Docs / Word, Google Sheets / Excel / CSV, Google Slides / PowerPoint, or saved in Drive — open fonts, the same look as the PDF.',
+      'Document studio: the PDF / View button opens the document ready to edit — type anywhere, ✕ remove any part (↺ bring it back), add paragraphs and sections anywhere, move sections, change the design; every format and the client link use your version.',
+      'View as: the owner sees the app exactly as a team member or client sees it (read-only, with “Back to me”).',
+      'Team & access: a roles & features matrix, features for one person, and handing over ownership.',
+      'AI agent: looks things up by itself and prepares tasks, leads, notes, draft invoices, reminders and payments — you press “Do it”. Several keys per AI connection.',
+      'Online payments: clients pay an invoice with bKash or a card (SSLCommerz) from the invoice link or the 💳 Pay button in their portal; the payment and receipt are recorded automatically.',
+      'Word and PowerPoint are made by the app itself, in the same design as the PDF; Google Docs and Slides need no extra permission.'] },
     { v: '2.1.0', date: '2026-12-19', items: [
       'Invoices: To collect / Overdue / Part paid / Promised / Paid tabs; “✓ Paid?” (record the payment or only mark it paid, then the receipt), “⚡ Paid in full today”, the client’s promise to pay with reminders, delete.',
       'Proposal & Service Agreement with BASIC, ADVANCED, PREMIUM and CUSTOM packages; tick the chosen one; the client chooses and signs online; then start the monthly invoice in one click. Every text is in Sales → Proposal template.',
@@ -4994,17 +5043,17 @@ var App = (function () {
   // Each section: id, who sees it ('all' | 'team' | 'admin' | 'client' | 'staff'), title and body in both languages.
   var S = [
     { id: 'start', who: 'team', t: ['শুরু করুন — এই অ্যাপটা কী', 'Start here — what this app is'], b: [
-      `<p>Everstone Ledger আপনার এজেন্সির টাকা আর ক্লায়েন্টের হিসাব রাখে: কোন ক্লায়েন্ট কত দিল, কত বাকি, কে টাকা হাতে রাখছে, মাস শেষে কে কাকে কত দেবে, ফান্ডে কত জমা — সব এক জায়গায়।</p>
+      `<p>Everstone CRM আপনার এজেন্সির টাকা আর ক্লায়েন্টের হিসাব রাখে: কোন ক্লায়েন্ট কত দিল, কত বাকি, কে টাকা হাতে রাখছে, মাস শেষে কে কাকে কত দেবে, ফান্ডে কত জমা — সব এক জায়গায়।</p>
        <p><b>দুটো আলাদা জিনিস মনে রাখুন:</b></p>
        <ul><li><b>অ্যাপের লিংক</b> — ছোট লিংক <b>nayemyuzzaman.github.io/everstone-crm</b> (বা লম্বা script.google.com/…/exec): এটাই সবাই ব্যবহার করবে। লিংক সবার জন্য খোলা, কিন্তু <b>ইউজারনেম আর পাসওয়ার্ড ছাড়া কেউ ভিতরে ঢুকতে পারবে না</b>। ইউজার আপনি (অ্যাডমিন) বানিয়ে দেবেন।</li>
        <li><b>GitHub</b> (github.com/nayemyuzzaman/everstone-ledger): এখানে শুধু <b>কোড</b> রাখা আছে — ব্যাকআপ আর ভবিষ্যতে আপডেটের জন্য। কোনো ডাটা বা পাসওয়ার্ড এখানে নেই। সাধারণ ইউজারদের এটা লাগবে না।</li>
-       <li><b>ডাটা</b> থাকে আপনার নিজের Google Drive-এ, Google Sheet হিসেবে (ফোল্ডার: Everstone Ledger)।</li></ul>
+       <li><b>ডাটা</b> থাকে আপনার নিজের Google Drive-এ, Google Sheet হিসেবে (ফোল্ডার: Everstone Ledger — অ্যাপের আগের নাম)।</li></ul>
        <p>বাম পাশের মেনু (মোবাইলে নিচে <span class="kbd">More</span>) থেকে সব স্ক্রিনে যাওয়া যায়। উপরে <span class="kbd">+ Add</span> দিয়ে নতুন পেমেন্ট, খরচ, ক্লায়েন্ট বা টাস্ক যোগ করুন।</p>`,
-      `<p>Everstone Ledger keeps your agency's money and client records: what each client paid and still owes, who is holding cash, who pays whom at month end, and how much is in each fund.</p>
+      `<p>Everstone CRM keeps your agency's money and client records: what each client paid and still owes, who is holding cash, who pays whom at month end, and how much is in each fund.</p>
        <p><b>Two different things:</b></p>
        <ul><li><b>The app link</b> — the short link <b>nayemyuzzaman.github.io/everstone-crm</b> (or the long script.google.com/…/exec): this is what everyone uses. Anyone can open the link, but <b>nobody gets in without a username and password</b> that you (the admin) create.</li>
        <li><b>GitHub</b> (github.com/nayemyuzzaman/everstone-ledger): only the <b>code</b> is kept there, as a backup and for future updates. No data and no passwords. Normal users never need it.</li>
-       <li><b>Your data</b> lives in your own Google Drive as Google Sheets (folder: Everstone Ledger).</li></ul>
+       <li><b>Your data</b> lives in your own Google Drive as Google Sheets (folder: Everstone Ledger — the app's earlier name).</li></ul>
        <p>Use the menu on the left (on a phone: <span class="kbd">More</span> at the bottom). Use <span class="kbd">+ Add</span> at the top to add a payment, expense, client or task.</p>`] },
 
     { id: 'roles', who: 'team', t: ['কে কী করতে পারে (রোল)', 'Who can do what (roles)'], b: [
@@ -5131,6 +5180,22 @@ var App = (function () {
        <li><b>WhatsApp:</b> the green button on dues/reminders opens a ready message. Edit messages in Settings → WhatsApp messages.</li>
        <li><b>Backups:</b> automatic every night at 2 am, last 30 kept. <span class="kbd">Backups</span> → Back up now / Restore.</li></ul>`] },
 
+    { id: 'round8', who: 'admin', t: ['ভিউ অ্যাজ, ফিচার টিক, AI এজেন্ট, অনলাইন পেমেন্ট, সব ফরম্যাট', 'View as, feature ticks, AI agent, online payments, every format'], b: [
+      `<ul><li><b>View as:</b> <span class="kbd">Settings → Team &amp; access</span> → কারো পাশে <b>👁 View as</b>। সে যা দেখে আপনি ঠিক তাই দেখবেন — কিছু বদলানো যাবে না। উপরের বেগুনি বারে <b>Back to me</b>।</li>
+       <li><b>ফিচার টিক:</b> একই পাতায় <b>Roles &amp; features</b> — কোনো রোলের জন্য একটা অংশ টিক তুলে দিন → Save roles। একজনের জন্য আলাদা: তার পাশে <b>Features</b>। সার্ভার প্রতিটা কাজে এটা চেক করে।</li>
+       <li><b>মালিকানা হস্তান্তর:</b> <b>👑 Hand over ownership</b> → নতুন মালিক বাছুন → আপনার পাসওয়ার্ড → TRANSFER OWNERSHIP লিখুন। আপনি সব কোম্পানিতে অ্যাডমিন থাকবেন।</li>
+       <li><b>AI এজেন্ট:</b> <span class="kbd">AI assistant</span> → Agent mode চালু। যেমন লিখুন “কে টাকা বাকি রেখেছে? কাল ফোন করার টাস্ক বানাও”। AI নিজে খুঁজে কার্ড বানাবে — আপনি <b>Do it</b> চাপলে তবেই হবে। এক কানেকশনে কয়েকটা কী রাখা যায় (Extra keys)।</li>
+       <li><b>অনলাইন পেমেন্ট:</b> <span class="kbd">Settings → Online payments</span> → bKash বা SSLCommerz → Set up → কী বসান → প্রথমে Test mode → Check keys। তারপর ক্লায়েন্টের ইনভয়েস লিংকে <b>Pay with bKash</b> / <b>Card</b> বাটন আসে; টাকা এলে পেমেন্ট আর রিসিট নিজে নিজে হয়।</li>
+       <li><b>সব ফরম্যাট:</b> যেকোনো ডকুমেন্টে <b>⬇ All formats…</b> — PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive।</li>
+       <li><b>ভিউ মোডে এডিট (স্টুডিও):</b> যেকোনো ডকুমেন্টের <b>PDF</b> বা <b>View</b> চাপলেই ডকুমেন্ট খোলে — যেকোনো লেখায় ক্লিক করে লিখুন। কোনো অংশের উপর মাউস রাখলে <b>✕</b> (মুছুন), <b>↑ ↓</b> (সরান), <b>＋ Paragraph</b>; দুই অংশের মাঝে <b>＋ New section here</b>। <b>🎨 Design</b> — এই ডকুমেন্টের রং ও স্টাইল। <b>Save</b> (Ctrl+S) — PDF, Word, Sheets, Slides, HTML, ক্লায়েন্ট লিংক সবখানে আপনার ভার্সন। মুছে ফেলা অংশ <b>↺ Show</b> দিয়ে ফেরত আনা যায়; <b>↺ Original</b> দিলে আগের মতো।</li></ul>`,
+      `<ul><li><b>View as:</b> <span class="kbd">Settings → Team &amp; access</span> → <b>👁 View as</b> next to a person. You see exactly what they see — nothing can be changed. <b>Back to me</b> in the purple bar at the top.</li>
+       <li><b>Feature ticks:</b> on the same page, <b>Roles &amp; features</b> — untick a part for a role → Save roles. For one person: <b>Features</b> next to them. The server checks it on every action.</li>
+       <li><b>Hand over ownership:</b> <b>👑 Hand over ownership</b> → choose the new owner → your password → type TRANSFER OWNERSHIP. You stay an admin in every company.</li>
+       <li><b>AI agent:</b> <span class="kbd">AI assistant</span> → Agent mode on. Write for example “Who owes us money? Make tasks to call them tomorrow.” The AI looks it up and prepares cards — nothing happens until you press <b>Do it</b>. A connection can hold several keys (Extra keys).</li>
+       <li><b>Online payments:</b> <span class="kbd">Settings → Online payments</span> → bKash or SSLCommerz → Set up → keys → start in Test mode → Check keys. Then the client's invoice link shows <b>Pay with bKash</b> / <b>Card</b>; when the money arrives, the payment and receipt are recorded by themselves.</li>
+       <li><b>Every format:</b> on any document, <b>⬇ All formats…</b> — PDF, HTML, Google Docs/Word, Google Sheets/Excel/CSV, Google Slides/PowerPoint, Drive.</li>
+       <li><b>Edit in view mode (the studio):</b> the <b>PDF</b> or <b>View</b> button of any document opens it ready to edit — click any text and type. Hover a part for <b>✕</b> (remove), <b>↑ ↓</b> (move), <b>＋ Paragraph</b>; <b>＋ New section here</b> between sections. <b>🎨 Design</b> — colours and style of this document. <b>Save</b> (Ctrl+S) — PDF, Word, Sheets, Slides, HTML and the client link all use it. <b>↺ Show</b> brings a removed part back; <b>↺ Original</b> undoes everything.</li></ul>`] },
+
     { id: 'update', who: 'admin', t: ['ভবিষ্যতে আপডেট — নতুন Claude বা ডেভেলপার দিয়ে', 'Future updates — with a new Claude chat or a developer'], b: [
       `<p>পুরো কোড আর তার ইতিহাস GitHub-এ আছে, তাই কিছুই হারাবে না। কোড ডাউনলোড করতে: GitHub পেজ → সবুজ <span class="kbd">Code</span> → <span class="kbd">Download ZIP</span>।</p>
        <ol><li><span class="kbd">Companies</span> পেজে নিচে <b>“For updates (developer info)”</b> → <span class="kbd">Copy handover note</span>।</li>
@@ -5144,7 +5209,7 @@ var App = (function () {
        <li>To upload, Claude gives you one Google login link — Allow and copy the address back, like today. The app link stays the same.</li></ol>`] },
 
     { id: 'manual', who: 'admin', t: ['নিজে হাতে কোড বদলানো ও লাইভ করা', 'Changing the code yourself'], b: [
-      `<p><b>কোড কোথায়:</b> চলমান কোড <b>script.google.com → Everstone Ledger</b>-এ (ফাইল: <code>.gs</code> = সার্ভার, <code>.html</code> = স্ক্রিন)। মূল কপি আর ইতিহাস GitHub-এ (<code>src/</code> ফোল্ডার, <code>auth.js</code> = Apps Script-এর <code>auth.gs</code>)। Google Sheet-এ কোনো কোড নেই — শুধু ডাটা।</p>
+      `<p><b>কোড কোথায়:</b> চলমান কোড <b>script.google.com → Everstone Ledger</b> (Apps Script প্রজেক্টের নাম; অ্যাপের নাম এখন Everstone CRM)-এ (ফাইল: <code>.gs</code> = সার্ভার, <code>.html</code> = স্ক্রিন)। মূল কপি আর ইতিহাস GitHub-এ (<code>src/</code> ফোল্ডার, <code>auth.js</code> = Apps Script-এর <code>auth.gs</code>)। Google Sheet-এ কোনো কোড নেই — শুধু ডাটা।</p>
        <ol><li>Apps Script-এ ফাইল খুলে বদলান → <span class="kbd">Ctrl+S</span>।</li>
        <li>লাইভ করতে: <span class="kbd">Deploy</span> → <span class="kbd">Manage deployments</span> → ✏ Edit → Version: <b>New version</b> → <span class="kbd">Deploy</span>। লিংক একই থাকে।</li>
        <li><b>কখনো “New deployment” না</b> — তাতে নতুন লিংক হয়।</li>
@@ -5219,7 +5284,7 @@ var App = (function () {
       // a client or team member reads their own section first
       if (A.role() === 'client') list.sort(function (a) { return a.id === 'portal-client' ? -1 : 1; });
       if (A.role() === 'staff') list.sort(function (a) { return a.id === 'staff' ? -1 : 1; });
-      v.innerHTML = String(html`${A.pageHead(li ? 'Help & guide' : 'সাহায্য ও গাইড', li ? 'How to use Everstone Ledger, step by step.' : 'Everstone Ledger কীভাবে চালাবেন — ধাপে ধাপে।',
+      v.innerHTML = String(html`${A.pageHead(li ? 'Help & guide' : 'সাহায্য ও গাইড', li ? 'How to use Everstone CRM, step by step.' : 'Everstone CRM কীভাবে চালাবেন — ধাপে ধাপে।',
         html`<div class="pill-tabs"><button type="button" data-lang="bn" class="${li ? '' : 'on'}">বাংলা</button><button type="button" data-lang="en" class="${li ? 'on' : ''}">English</button></div>`)}
         <div class="grid" style="grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:16px" id="hpGrid">
           <nav class="card" style="align-self:start;padding:10px" aria-label="Help topics">${list.map(function (s) { return html`<a href="#" data-sec="${s.id}" class="list-item" style="text-decoration:none;min-height:40px">${s.t[li]}</a>`; })}
@@ -5377,8 +5442,10 @@ var App = (function () {
       ['documents', 'Documents & numbering', 'Invoice design, payment info, terms, numbers', 'doc'],
       ['signatures', 'Signatures', 'Typed, drawn or uploaded signatures', 'pen', function () { return A.can('admin'); }],
       ['connections', 'Connections', 'AI, Telegram, Google sign-in, e-mail', 'plug'],
+      ['online-payments', 'Online payments', 'bKash and card payments from the invoice link', 'plug'],
       ['google', 'Google', 'Sign in with Google, Google Calendar, Meet links', 'globe'],
       ['users', 'Users & roles', 'Logins, roles, login codes', 'users'],
+      ['access', 'Team & access', 'Features for each role and person, view as, hand over ownership', 'users'],
       ['companies', 'Companies', 'Your companies and brands', 'company']] },
       { title: 'System', items: [
         ['workspaces', 'Workspaces', 'Agencies using the platform, plans, seats', 'globe'],
@@ -5668,6 +5735,10 @@ var App = (function () {
     if (!S.boot) return '';
     if (A.role() === 'staff' && S.views.myday) return '/myday';
     if (!A.isLite() && S.views.dashboard && A.allowed(S.views.dashboard)) return '/dashboard';
+    if (S.boot.hiddenViews && S.boot.hiddenViews.indexOf('overview') >= 0) { // v2.2: the usual home is turned off for this person
+      var first = ['myday', 'work', 'clients', 'invoices', 'payments', 'leads', 'mytasks', 'help'].filter(function (n) { return S.views[n] && A.allowed(S.views[n]); })[0];
+      if (first) return '/' + first;
+    }
     return '';
   };
   A.defaultHome = function () { var h = A.homePath(); return h.replace(/^\//, ''); };
@@ -7258,6 +7329,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
   });
 
   // ============================================================ SIGNATURES ==
+  A.loadScriptFonts = function () { return loadScriptFonts(); };
   function loadScriptFonts() {
     if (document.getElementById('scriptFonts')) return Promise.resolve();
     return A.rpc('assets.scriptFonts', {}).then(function (css) { var st = document.createElement('style'); st.id = 'scriptFonts'; st.textContent = css; document.head.appendChild(st); }).catch(function () {});
@@ -7947,7 +8019,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
               <div class="tiny muted" style="margin-top:6px">After saving in Google, wait 5 minutes before you try.</div></div></div>
             <div class="gstep"><span class="no">d</span><div><b>Data access</b> — nothing to add. Sign-in uses only your name, e-mail and profile picture (the basic “openid, email, profile”). ${ext(con('auth/scopes'))}</div></div>
             <div class="gstep${d.calendar.ok ? ' done' : ''}"><span class="no">e</span><div><b>Allow Google Calendar</b> — one time, after this update is installed. ${d.scriptId ? ext('https://script.google.com/home/projects/' + d.scriptId + '/edit', 'Open the Apps Script editor') : ''}
-              <div class="small muted">In the editor: at the top choose the function <b>authorizeGoogle</b> → press <b>▷ Run</b> → <b>Review permissions</b> → choose your account → <b>Advanced → Go to Everstone (unsafe)</b> → <b>Allow</b>. Then press “Check again” below.</div></div></div>
+              <div class="small muted">In the editor: on the left open the file <b>google.gs</b> (the list at the top only shows the functions of the open file) → at the top choose the function <b>authorizeGoogle</b> → press <b>▷ Run</b> → <b>Review permissions</b> → choose your account → <b>Advanced → Go to Everstone (unsafe)</b> → <b>Allow</b>. Then press “Check again” below.</div></div></div>
             <div class="gstep${d.calendar.meet ? ' done' : ''}"><span class="no">f</span><div><b>Google Meet links</b> (optional). Usually on by itself. If new meetings come without a Meet link, turn on the Calendar API: ${ext(con('apis/library/calendar-json.googleapis.com'), 'Calendar API')}</div></div>
           </div>
 
@@ -8804,6 +8876,973 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
     }
   });
 })();
+</script>
+
+  <script>
+/**
+ * Everstone CRM 2.2 — the document model (the same data the PDF engine draws, see docs.js) as a web page.
+ * Used for: the HTML download (one self-contained file, open fonts inside), the document view in the app, and
+ * "View & edit" (texts become editable; each one carries data-k = its place in the model).
+ * Pure string building — no DOM — so the server can run it too (Documents loads this file like pdfkit).
+ *
+ *   DocHtml.render(model, {editable, fontsCss, standalone, title})  -> HTML (a whole page when standalone)
+ *   DocHtml.applyOverrides(model, overrides, {annotate})             -> model with the saved edits applied
+ *   DocHtml.editableKeys(model) / hideableKeys(model)                -> what may be changed / removed
+ *
+ * Overrides (saved per document, used by every format):
+ *   "<path>": "text"            a text changed (title, subtitle, a line, a paragraph, a clause, a box, the note, …)
+ *   "-hide": [keys]             parts removed (a section, a paragraph, a clause, a list, a box, a signature, the note…)
+ *   "+para": {"sections.3": []} paragraphs added at the end of a section
+ *   "+sections": [{heading, text}]   new sections;  "~sections": ["s0","n0","s1",…] the order of all sections
+ *   "theme.style|primary|accent": the design of this one document
+ * With {annotate:true} (the editor) nothing is removed: hidden parts are only marked, so they can come back.
+ */
+var DocHtml = (function () {
+  var DEF = { primary: '#1C2A5A', accent: '#C9A13B', tint: '#F6EDD2', soft: '#EEF2F8', ink: '#1C2A5A', muted: '#5B6478', text: '#414B66' };
+  var TITLES = { invoice: 'INVOICE', receipt: 'PAYMENT RECEIPT', quotation: 'QUOTATION', agreement: 'SERVICE AGREEMENT', proposal: 'PROPOSAL & AGREEMENT', voucher: 'EXPENSE VOUCHER', salary: 'SALARY SLIP', statement: 'STATEMENT OF ACCOUNT' };
+  var LISTS = /^(parties\.\d+\.lines|boxes\.\d+\.(text|ticks)|sections\.\d+\.bullets)$/; // edited as one block, one line each
+  function has(v) { return v !== undefined && v !== null && String(v).trim() !== ''; }
+  function arr(v) { return Array.isArray(v) ? v : []; }
+  function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function hex(v, d) { return /^#[0-9a-f]{6}$/i.test(String(v || '')) ? v : d; }
+
+  // ------------------------------------------------------------- edits
+  function setPath(o, path, val) {
+    var p = path.split('.');
+    for (var i = 0; i < p.length - 1; i++) {
+      var k = /^\d+$/.test(p[i]) ? +p[i] : p[i];
+      if (o === null || o === undefined || o[k] === undefined || o[k] === null) return false;
+      o = o[k];
+    }
+    var last = /^\d+$/.test(p[p.length - 1]) ? +p[p.length - 1] : p[p.length - 1];
+    if (typeof o !== 'object' || o === null) return false;
+    if (Array.isArray(o) && (typeof last !== 'number' || last >= o.length)) return false;
+    o[last] = LISTS.test(path) ? String(val).split('\n').map(function (x) { return x.trim(); }).filter(Boolean) : String(val);
+    return true;
+  }
+  var TOP_HIDE = ['subtitle', 'note', 'footer', 'qr', 'watermark', 'logoWatermark', 'stamp'];
+  // ------------------------------------------------------------- fingerprints
+  // Every saved change remembers a short fingerprint of what it changed. If the record changes later (a line is
+  // removed, a payment box appears and the boxes move), the fingerprint no longer matches and that change is set
+  // aside, so it can never land on the wrong line or box.
+  function hash(t) { var h = 5381, s2 = String(t === undefined || t === null ? '' : t); for (var i = 0; i < s2.length; i++) h = ((h << 5) + h + s2.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+  function at(o, path) {
+    var p = path.split('.');
+    for (var i = 0; i < p.length; i++) { if (o === null || o === undefined) return undefined; o = o[/^\d+$/.test(p[i]) ? +p[i] : p[i]]; }
+    return o;
+  }
+  function fp(m, key) {
+    var mm;
+    if ((mm = /^sections\.(\d+)(\.(heading|bullets|rows|table))?$/.exec(key))) {
+      var x = arr(m.sections)[+mm[1]];
+      if (!x) return 'x';
+      var sig = x.heading || arr(x.paragraphs)[0] || (arr(x.bullets).length ? 'b:' + x.bullets[0] : '') || (arr(x.clauses).length ? 'c:' + (x.clauses[0] && x.clauses[0].title) : '') ||
+        (x.table ? 't:' + arr(x.table.columns).map(function (c) { return c && c.label; }).join('/') : '') || (arr(x.rows).length ? 'r:' + (x.rows[0] && x.rows[0][0]) : '');
+      return hash(sig + '|' + (mm[3] || ''));
+    }
+    if ((mm = /^sections\.(\d+)\.clauses\.(\d+)$/.exec(key))) { var c = at(m, key); return c ? hash((c.number || '') + (c.title || '')) : 'x'; }
+    if ((mm = /^(boxes|parties|signatures|meta)\.(\d+)$/.exec(key))) { var b = arr(m[mm[1]])[+mm[2]]; return b ? hash(b.title || b.label || b.name || '') : 'x'; }
+    var v = at(m, key);
+    if (v === undefined) return 'x';
+    if (key === 'title' && !has(v)) v = TITLES[m.kind] || '';
+    return hash(Array.isArray(v) ? v.join('\n') : (v && typeof v === 'object' ? JSON.stringify(v) : v));
+  }
+  /** The fingerprints of every change in ov, taken on the original model (the server keeps them with the edits). */
+  function fingerprints(m, ov) {
+    var out = {};
+    Object.keys(ov || {}).forEach(function (k) {
+      if (k.charAt(0) === '+' || k.charAt(0) === '-' || k.charAt(0) === '~' || k.charAt(0) === '@' || /^theme\./.test(k)) return;
+      out[k] = fp(m, k);
+    });
+    arr(ov && ov['-hide']).forEach(function (k) { if (TOP_HIDE.indexOf(k) < 0) out[k] = fp(m, k); });
+    Object.keys((ov && ov['+para']) || {}).forEach(function (k) { out[k] = fp(m, k); });
+    arr(ov && ov['~sections']).forEach(function (id) { if (/^s\d+$/.test(id)) out['sections.' + id.slice(1)] = fp(m, 'sections.' + id.slice(1)); });
+    return out;
+  }
+  /** Where did this part go? The one place (same kind, other position) whose fingerprint matches, or null. */
+  function relocate(m, key, want) {
+    var parts = key.split('.'), nums = [];
+    parts.forEach(function (p, i) { if (/^\d+$/.test(p)) nums.push(i); });
+    if (!nums.length) return null;
+    var found = [];
+    (function walk(n, pp) {
+      if (n === nums.length) { var k2 = pp.join('.'); if (k2 !== key && fp(m, k2) === want) found.push(k2); return; }
+      var list = at(m, pp.slice(0, nums[n]).join('.'));
+      for (var j = 0; Array.isArray(list) && j < list.length && found.length < 2; j++) { var q = pp.slice(); q[nums[n]] = String(j); walk(n + 1, q); }
+    })(0, parts.slice());
+    return found.length === 1 ? found[0] : null;
+  }
+  /** The saved changes that still fit the document as it is now: a moved part takes its change along; a part that is gone takes it away. */
+  function prune(m, ov) {
+    if (!ov || typeof ov !== 'object' || !ov['@fp']) return ov;
+    var F = ov['@fp'], F2 = {};
+    var where = function (k) {
+      if (F[k] === undefined) return k;
+      if (F[k] === fp(m, k)) { F2[k] = F[k]; return k; }
+      var r = relocate(m, k, F[k]); if (r) F2[r] = F[k];
+      return r;
+    };
+    var out = {};
+    Object.keys(ov).forEach(function (k) {
+      if (k === '@fp') return;
+      if (k === '-hide') { var hh = arr(ov[k]).map(where).filter(Boolean); if (hh.length) out[k] = hh; return; }
+      if (k === '+para') { var pp = {}; Object.keys(ov[k] || {}).forEach(function (q) { var w = where(q); if (w) pp[w] = ov[k][q]; }); if (Object.keys(pp).length) out[k] = pp; return; }
+      if (k === '~sections') { var ids = arr(ov[k]).map(function (id) { if (!/^s\d+$/.test(id)) return id; var w = where('sections.' + id.slice(1)); return w ? 's' + w.split('.')[1] : null; }).filter(Boolean); if (ids.length) out[k] = ids; return; }
+      if (k.charAt(0) === '+' || /^theme\./.test(k)) { out[k] = ov[k]; return; }
+      var w2 = where(k); if (w2) out[w2] = ov[k];
+    });
+    out['@fp'] = F2;
+    return out;
+  }
+  function paras(t) { return String(t || '').split(/\n\s*\n/).map(function (x) { return x.trim(); }).filter(Boolean); }
+  function applyOverrides(model, ov, opts) {
+    if (!ov || typeof ov !== 'object') return model;
+    var annotate = !!(opts && opts.annotate);
+    var m = JSON.parse(JSON.stringify(model));
+    ov = prune(m, ov);
+    // 1. texts (always on the original places)
+    Object.keys(ov).forEach(function (k) { if (/^[a-zA-Z]+(\.[a-zA-Z0-9]+){0,4}$/.test(k) && !k.split('.').some(function (q) { return q in Object.prototype; })) setPath(m, k, ov[k]); });
+    // 2. every section gets an id and every paragraph its key, so edits keep their place after moving or removing
+    var secs = arr(m.sections).map(function (x, i) {
+      if (!x) return null;
+      x._id = 's' + i; x._pk = arr(x.paragraphs).map(function (p, j) { return 'sections.' + i + '.paragraphs.' + j; });
+      return x;
+    });
+    var plus = ov['+para'] && typeof ov['+para'] === 'object' ? ov['+para'] : {};
+    Object.keys(plus).forEach(function (k) {
+      var mm = /^sections\.(\d+)$/.exec(k), x = mm && secs[+mm[1]];
+      if (!x) return;
+      arr(plus[k]).forEach(function (t, n) { if (!has(t) && !annotate) return; x.paragraphs = arr(x.paragraphs).concat([String(t || '')]); x._pk.push('+para.' + k + '.' + n); });
+    });
+    var added = [];
+    arr(ov['+sections']).forEach(function (n, i) {
+      if (!n || (!annotate && !has(n.heading) && !has(n.text))) return;
+      added.push({ heading: String(n.heading || ''), paragraphs: paras(n.text), _id: 'n' + i, _n: i, _added: true });
+    });
+    // 3. order: the saved order first, then anything not in it (new sections at the end)
+    var all = secs.filter(Boolean).concat(added), byId = {};
+    all.forEach(function (x) { byId[x._id] = x; });
+    var order = arr(ov['~sections']).filter(function (id, i, a) { return byId[id] && a.indexOf(id) === i; });
+    all.forEach(function (x) { if (order.indexOf(x._id) < 0) order.push(x._id); });
+    m.sections = order.map(function (id) { return byId[id]; });
+    // 4. removed parts
+    var H = {}; arr(ov['-hide']).forEach(function (k) { H[k] = true; });
+    if (annotate) m._hide = H;
+    else {
+      TOP_HIDE.forEach(function (k) { if (!H[k]) return; if (k === 'footer') m.noFooter = true; else if (k === 'qr' || k === 'logoWatermark' || k === 'stamp') delete m[k]; else m[k] = ''; });
+      m.sections = m.sections.filter(function (x) { return !(x._id.charAt(0) === 's' && H['sections.' + x._id.slice(1)]); }).map(function (x) {
+        if (x._id.charAt(0) !== 's') return x;
+        var b = 'sections.' + x._id.slice(1);
+        var keep = arr(x.paragraphs).map(function (p, j) { return { p: p, k: x._pk[j] }; }).filter(function (o) { return !H[o.k]; });
+        x.paragraphs = keep.map(function (o) { return o.p; }); x._pk = keep.map(function (o) { return o.k; });
+        if (x.clauses) x.clauses = x.clauses.map(function (c, j) { return H[b + '.clauses.' + j] ? null : c; }).filter(Boolean);
+        ['bullets', 'rows', 'table', 'heading'].forEach(function (f) { if (H[b + '.' + f]) delete x[f]; });
+        return x;
+      });
+      ['boxes', 'signatures', 'parties', 'meta'].forEach(function (f) { if (Array.isArray(m[f])) m[f] = m[f].map(function (v, i) { return H[f + '.' + i] ? null : v; }).filter(Boolean); });
+    }
+    m._edited = true;
+    return m;
+  }
+  /** What may be removed: whole sections and their parts, boxes, signatures, parties, info cells, and the small parts. */
+  function hideableKeys(m) {
+    var out = TOP_HIDE.slice();
+    arr(m.sections).forEach(function (x, i) {
+      if (!x) return;
+      var b = 'sections.' + i; out.push(b, b + '.heading', b + '.bullets', b + '.rows', b + '.table');
+      arr(x.paragraphs).forEach(function (p, j) { out.push(b + '.paragraphs.' + j); });
+      arr(x.clauses).forEach(function (c, j) { out.push(b + '.clauses.' + j); });
+    });
+    ['boxes', 'signatures', 'parties', 'meta'].forEach(function (f) { arr(m[f]).forEach(function (v, i) { out.push(f + '.' + i); }); });
+    return out;
+  }
+
+  // ------------------------------------------------------------- page
+  function css(C) {
+    return [
+      '*{box-sizing:border-box}html,body{margin:0}body{font-family:Poppins,"Segoe UI",Arial,sans-serif;color:' + C.text + ';background:#eef2f6;-webkit-print-color-adjust:exact;print-color-adjust:exact}',
+      '.page{position:relative;max-width:820px;margin:24px auto;background:#fff;box-shadow:0 10px 30px rgba(26,69,114,.12);overflow:hidden}',
+      '.wm{position:absolute;left:50%;top:360px;width:56%;max-width:420px;transform:translateX(-50%);pointer-events:none;z-index:0}',
+      '.wmt{position:absolute;left:0;right:0;top:420px;text-align:center;font:800 110px Poppins,sans-serif;transform:rotate(-30deg);pointer-events:none;z-index:0}',
+      '.band{display:flex;justify-content:space-between;gap:18px;align-items:center;background:' + C.primary + ';color:#fff;padding:26px 34px}',
+      '.band.light{background:#fff;color:' + C.primary + ';border-bottom:2px solid ' + C.primary + '}',
+      '.band h1{margin:0;font-size:30px;font-weight:800;letter-spacing:.01em;line-height:1.1}.band .sub{color:' + C.accent + ';font-size:13px;margin-top:4px}',
+      '.co{display:flex;gap:12px;align-items:center;text-align:right}.co img{max-height:52px;max-width:120px}.co b{display:block;color:' + C.accent + ';font-size:17px}.co small{display:block;font-size:11.5px;opacity:.92}',
+      '.body{position:relative;z-index:1;padding:22px 34px 10px}',
+      '.meta{display:grid;grid-template-columns:repeat(var(--n),1fr);border:1.5px solid ' + C.accent + ';border-radius:4px;margin-bottom:18px}',
+      '.meta div{padding:10px 14px;border-right:1px solid #e3e8ef}.meta div:last-child{border-right:0}.meta small{display:block;font-size:9.5px;letter-spacing:.08em;color:' + C.muted + ';font-weight:600}.meta b{font-size:14px;color:' + C.ink + '}',
+      '.meta .hl{background:' + C.tint + '}.t-green{color:#0d6b47!important}.t-red{color:#b42318!important}.t-blue{color:#1f5fbf!important}.t-gold{color:#8a6a14!important}',
+      '.parties{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:18px}.party{background:' + C.soft + ';border-radius:6px;padding:12px 16px;font-size:12.5px;line-height:1.55}',
+      '.party small{display:block;font-size:9.5px;letter-spacing:.08em;color:' + C.accent + ';font-weight:700}.party b{display:block;font-size:14.5px;color:' + C.ink + '}',
+      'table{width:100%;border-collapse:collapse;font-size:12.5px}th{background:' + C.primary + ';color:#fff;font-size:10.5px;letter-spacing:.06em;text-align:left;padding:9px 11px;text-transform:uppercase}',
+      'td{padding:9px 11px;border-bottom:1px solid #e3e8ef;vertical-align:top}td b.t{color:' + C.ink + '}td small{display:block;color:' + C.muted + ';font-size:11px}.r{text-align:right;white-space:nowrap}.c{text-align:center}',
+      'td.g{background:' + C.soft + ';color:' + C.primary + ';font-weight:700;font-size:11px;letter-spacing:.05em}td.hi,th.hi{background:' + C.tint + ';font-weight:700;color:' + C.ink + '}th.hi{background:' + C.accent + ';color:' + C.primary + '}.tick{color:#0d6b47;font-weight:700}',
+      '.totals{margin:12px 0 0 auto;width:330px;font-size:13px}.totals div{display:flex;justify-content:space-between;padding:4px 6px}.totals .s{font-weight:700;border-top:1px solid #e3e8ef}',
+      '.bar{display:flex;justify-content:space-between;align-items:center;background:' + C.primary + ';color:#fff;padding:13px 18px;border-radius:4px;margin:14px 0 6px}.bar span{color:' + C.accent + ';font-weight:600;letter-spacing:.06em;font-size:12px}.bar b{font-size:22px}',
+      '.ab{display:flex;justify-content:space-between;margin:6px 0 0 auto;width:330px;padding:8px 14px;border-radius:4px;font-weight:700;font-size:13px}.ab.green{background:#e6f4ec;color:#0d6b47}.ab.red{background:#fbeae8;color:#b42318}',
+      '.boxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin:18px 0}.box{border-radius:4px;padding:13px 16px;font-size:12.5px;line-height:1.55;background:' + C.soft + '}',
+      '.box.gold{background:' + C.tint + ';border-left:3px solid ' + C.accent + '}.box.green{background:#e6f4ec}.box.red{background:#fbeae8}.box.blue{background:#e8f0fc}.box h4{margin:0 0 6px;font-size:10.5px;letter-spacing:.08em;color:#8a6a14}',
+      '.box ul{margin:4px 0;padding-left:18px}.box .cl{font-style:italic;font-weight:600;margin-top:6px;color:' + C.ink + '}',
+      '.sec{margin:16px 0}.sec h3{margin:0 0 8px;font-size:17px;color:' + C.primary + ';padding-bottom:6px;border-bottom:1px solid #e3e8ef;position:relative}.sec h3:after{content:"";position:absolute;left:0;bottom:-1px;width:64px;height:2px;background:' + C.accent + '}',
+      '.sec p{margin:6px 0;font-size:13px;line-height:1.6}.sec ul{margin:6px 0;padding-left:20px;font-size:13px;line-height:1.6}.sec .cla{margin:7px 0;font-size:13px;line-height:1.55}.sec .cla b{color:' + C.ink + '}',
+      '.stamp{display:inline-block;border:3px solid #0d6b47;color:#0d6b47;font-weight:800;font-size:22px;padding:2px 16px;border-radius:8px;transform:rotate(-8deg);margin:8px 0}',
+      '.sigs{display:flex;gap:24px;justify-content:flex-end;flex-wrap:wrap;margin:26px 0 8px}.sig{width:260px;background:' + C.soft + ';border-radius:6px;padding:12px 16px;font-size:12px;text-align:center}',
+      '.sig small{display:block;text-align:left;font-weight:700;color:' + C.ink + '}.sig img{max-height:56px;max-width:200px;margin:8px auto 0;display:block}.sig .ty{font-family:"Great Vibes",Allura,cursive;font-size:30px;color:' + C.primary + ';margin-top:6px}',
+      '.sig .ln{border-top:1.3px solid ' + C.primary + ';margin-top:30px;padding-top:4px;font-weight:700;color:' + C.ink + '}.note{text-align:center;font-size:11px;color:' + C.muted + ';margin:14px 0}',
+      '.foot{position:relative;z-index:1;display:flex;justify-content:space-between;background:' + C.primary + ';color:#fff;font-size:10.5px;padding:9px 34px}.foot.light{background:#fff;color:' + C.muted + ';border-top:1px solid #e3e8ef}',
+      '.online{font-size:11.5px;color:' + C.muted + ';margin-top:10px}.online a{color:' + C.primary + '}',
+      '.blk{position:relative}.blk>.ctl{position:absolute;right:-6px;top:-14px;display:none;gap:3px;z-index:6;font:600 11px Poppins,sans-serif}.blk:hover>.ctl,.blk:focus-within>.ctl{display:flex}',
+      '.ctl button{border:1px solid #cfd8e3;background:#fff;color:#1c2a5a;border-radius:7px;padding:2px 7px;cursor:pointer;font:inherit;box-shadow:0 2px 6px rgba(0,0,0,.08)}.ctl button:hover{background:#1c2a5a;color:#fff}.ctl button.x:hover{background:#b42318;border-color:#b42318}',
+      '.blk.hid>*:not(.ctl){opacity:.28;text-decoration:line-through}.blk.hid{background:repeating-linear-gradient(135deg,transparent 0 8px,rgba(180,35,24,.05) 8px 16px);border-radius:4px}.blk.hid>.ctl{display:flex}',
+      '.addbar{display:flex;gap:6px;justify-content:center;margin:2px 0 8px;opacity:.0;transition:opacity .15s}.blk:hover+.addbar,.addbar:hover,.addbar.show{opacity:1}.addbar button{border:1px dashed #9fb3c8;background:#f7fafc;color:#1f6f9c;border-radius:8px;padding:3px 10px;font:600 11.5px Poppins,sans-serif;cursor:pointer}',
+      '.sec.new{border-left:3px solid #1f6f9c;padding-left:10px}',
+      '[contenteditable=true]{min-height:1.3em}.newtext{min-height:3em!important;font-size:13px;line-height:1.6}[contenteditable=true]:empty:before{content:"Write here…";color:#9aa6b5}',
+      '[contenteditable=true]{outline:1px dashed rgba(31,111,156,.45);outline-offset:2px;border-radius:3px;cursor:text}[contenteditable=true]:hover{background:rgba(255,236,170,.35)}[contenteditable=true]:focus{outline:2px solid #1f6f9c;background:#fffbe8}',
+      '@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none}@page{size:A4;margin:0}}',
+      '@media (max-width:640px){.band{flex-direction:column;align-items:flex-start}.co{text-align:left}.body{padding:16px}.meta{grid-template-columns:1fr 1fr}}'
+    ].join('\n');
+  }
+
+  function render(m, o) {
+    m = m || {}; o = o || {};
+    var t = m.theme || {};
+    var C = { primary: hex(t.primary, DEF.primary), accent: hex(t.accent, DEF.accent), tint: hex(t.tint, DEF.tint), soft: hex(t.soft, DEF.soft), ink: hex(t.ink || t.primary, DEF.ink), muted: hex(t.muted, DEF.muted), text: hex(t.text, DEF.text) };
+    var light = t.style === 'minimal';
+    var ed = !!o.editable;
+    var HID = m._hide || {};
+    /** A part that can be removed (and in the editor: brought back) — wrapped with its little buttons. */
+    var B = function (key, inner, extra) {
+      if (!ed) return inner;
+      var hid = !!HID[key], isNew = /^\+/.test(key);
+      return '<div class="blk' + (hid ? ' hid' : '') + '" data-b="' + esc(key) + '"><span class="ctl" contenteditable="false">' + (extra || '') +
+        (hid ? '<button type="button" data-act="show" title="Bring it back">↺ Show</button>' : '<button type="button" class="x" data-act="' + (isNew ? 'drop' : 'hide') + '" title="Remove from the document">✕</button>') + '</span>' + inner + '</div>';
+    };
+    var MONEY = /(Tk\.?|৳|BDT|USD|\$)\s?[0-9][0-9,]*/;
+    var locked = function (key, inner) { return /^meta\./.test(key) || /^boxes\.\d+\.rows\.\d+\.1$/.test(key) || (/^boxes\.\d+\.(text|ticks)$/.test(key) && MONEY.test(inner)); };
+    var E = function (key, inner, tag, cls) { tag = tag || 'span'; var e2 = ed && !locked(key, inner); return '<' + tag + (cls ? ' class="' + cls + '"' : '') + (e2 ? ' data-k="' + esc(key) + '" contenteditable="true"' + (LISTS.test(key) && key.charAt(0) !== '+' ? ' data-list="1"' : '') : '') + '>' + inner + '</' + tag + '>'; };
+    var lines = function (key, list) { return E(key, arr(list).map(function (x) { return '<div>' + esc(x) + '</div>'; }).join('') || (ed ? '<div></div>' : ''), 'div'); };
+    var co = m.company || {};
+    var h = [];
+    h.push('<div class="page">');
+    if (m.logoWatermark && !HID.logoWatermark && /^data:image\//.test(m.logoWatermark.src || '')) h.push('<img class="wm" alt="" style="opacity:' + Math.max(0.02, Math.min(0.2, +m.logoWatermark.opacity || 0.06)) + '" src="' + esc(m.logoWatermark.src) + '">');
+    if (ed && (has(m.watermark) || (m.logoWatermark && m.logoWatermark.src) || (m.stamp && has(m.stamp.text)))) h.push('<div style="position:relative;z-index:7;display:flex;gap:6px;justify-content:flex-end;padding:6px 10px;background:#f7fafc;border-bottom:1px solid #e3e8ef;font:600 11px Poppins,sans-serif;color:#5b6478">' +
+      (has(m.watermark) ? (HID.watermark ? '<button type="button" data-act="show" data-key="watermark">↺ Show the “' + esc(m.watermark) + '” mark</button>' : '<button type="button" data-act="hide" data-key="watermark">✕ Remove the “' + esc(m.watermark) + '” mark</button>') : '') +
+      (m.logoWatermark && m.logoWatermark.src ? (HID.logoWatermark ? '<button type="button" data-act="show" data-key="logoWatermark">↺ Show the faint logo</button>' : '<button type="button" data-act="hide" data-key="logoWatermark">✕ Remove the faint logo</button>') : '') +
+      (m.stamp && has(m.stamp.text) ? (HID.stamp ? '<button type="button" data-act="show" data-key="stamp">↺ Show the stamp</button>' : '<button type="button" data-act="hide" data-key="stamp">✕ Remove the stamp</button>') : '') + '</div>');
+    if (has(m.watermark) && !HID.watermark) h.push('<div class="wmt" style="color:' + (/CANCEL|VOID|OVERDUE/.test(m.watermark) ? 'rgba(180,35,24,.08)' : 'rgba(28,42,90,.07)') + '">' + esc(m.watermark) + '</div>');
+    // header band
+    h.push('<div class="band' + (light ? ' light' : '') + '"><div>' + E('title', esc(has(m.title) ? m.title : TITLES[m.kind] || 'DOCUMENT'), 'h1') + (has(m.subtitle) || ed ? B('subtitle', E('subtitle', esc(m.subtitle || ''), 'div', 'sub')) : '') + '</div>');
+    h.push('<div class="co">' + (co.logo && /^data:image\//.test(co.logo) ? '<img alt="" src="' + esc(co.logo) + '">' : '') + '<div><b>' + esc(co.name) + '</b>' + [co.website, co.email, co.phone].filter(has).map(function (x) { return '<small>' + esc(x) + '</small>'; }).join('') + '</div></div></div>');
+    h.push('<div class="body">');
+    var meta = arr(m.meta).filter(function (c) { return c && (has(c.label) || has(c.value)); }).slice(0, 6);
+    if (meta.length) h.push('<div class="meta" style="--n:' + meta.length + '">' + meta.map(function (c, i) { return '<div class="' + (c.highlight ? 'hl' : '') + '">' + B('meta.' + i, '<small>' + esc(c.label) + '</small>' + E('meta.' + i + '.value', esc(c.value), 'b', c.tone ? 't-' + c.tone : '')) + '</div>'; }).join('') + '</div>');
+    var parties = arr(m.parties).filter(Boolean);
+    if (parties.length) h.push('<div class="parties">' + parties.map(function (p, i) { return B('parties.' + i, '<div class="party"><small>' + esc(p.label) + '</small>' + E('parties.' + i + '.name', esc(p.name), 'b') + lines('parties.' + i + '.lines', p.lines) + '</div>'); }).join('') + '</div>');
+    var parts = { table: tableHtml, totals: totalsHtml, boxes: boxesHtml, sections: sectionsHtml, signatures: sigsHtml, note: noteHtml };
+    var order = arr(m.order).length ? m.order : m.kind === 'proposal' ? ['sections', 'boxes', 'signatures', 'note'] : m.kind === 'agreement' ? ['sections', 'table', 'totals', 'boxes', 'signatures', 'note'] : ['table', 'totals', 'boxes', 'sections', 'signatures', 'note'];
+    order.forEach(function (p) { if (parts[p]) h.push(parts[p]()); });
+    if (m.qr && has(m.qr.text)) h.push(B('qr', '<div class="online">' + esc(m.qr.caption || 'View online') + ': <a href="' + esc(m.qr.text) + '">' + esc(m.qr.text) + '</a></div>'));
+    h.push('</div>');
+    var foot = m.noFooter ? '' : has(m.footer) ? m.footer : [co.name, co.email, co.phone, co.website].filter(has).join('  |  ');
+    h.push('<div class="foot' + (light ? ' light' : '') + '">' + (ed ? B('footer', E('footer', esc(foot))) : esc(foot)) + '<span></span></div></div>');
+
+    function tableHtml() {
+      var tb = m.table; if (!tb || !arr(tb.columns).length) return '';
+      return '<table><thead><tr>' + tb.columns.map(function (c) { return '<th class="' + (c.align === 'right' ? 'r' : c.align === 'center' ? 'c' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        arr(tb.rows).map(function (r, ri) {
+          return '<tr>' + tb.columns.map(function (c, ci) {
+            var cls = c.align === 'right' ? 'r' : c.align === 'center' ? 'c' : '';
+            if (ci === 0 && (has(r.title) || has(r.detail))) return '<td>' + E('table.rows.' + ri + '.title', esc(r.title), 'b', 't') + (has(r.detail) || ed ? E('table.rows.' + ri + '.detail', esc(r.detail || ''), 'small') : '') + '</td>';
+            return '<td class="' + cls + '">' + esc(r[c.key]) + '</td>';
+          }).join('') + '</tr>';
+        }).join('') + '</tbody></table>';
+    }
+    function totalsHtml() {
+      var out = '';
+      var rows = arr(m.totals).filter(Boolean);
+      if (rows.length) out += '<div class="totals">' + rows.map(function (r) { return '<div class="' + (r.strong ? 's' : '') + '"><span>' + esc(r.label) + '</span><b>' + esc(r.value) + '</b></div>'; }).join('') + '</div>';
+      if (m.totalBar && (has(m.totalBar.label) || has(m.totalBar.value))) out += '<div class="bar">' + E('totalBar.label', esc(m.totalBar.label)) + '<b>' + esc(m.totalBar.value) + '</b></div>';
+      arr(m.afterBars).filter(Boolean).forEach(function (r) { out += '<div class="ab ' + (r.tone === 'red' ? 'red' : 'green') + '"><span>' + esc(r.label) + '</span><span>' + esc(r.value) + '</span></div>'; });
+      if (m.stamp && has(m.stamp.text) && !HID.stamp) out += '<div class="stamp">' + esc(m.stamp.text) + (has(m.stamp.sub) ? ' <small style="font-size:11px">' + esc(m.stamp.sub) + '</small>' : '') + '</div>';
+      return out;
+    }
+    function boxesHtml() {
+      var bx = arr(m.boxes).filter(Boolean);
+      if (!bx.length) return '';
+      return '<div class="boxes">' + bx.map(function (b, i) {
+        return B('boxes.' + i, '<div class="box ' + esc(b.tone || 'soft') + '">' + (has(b.title) ? E('boxes.' + i + '.title', esc(b.title), 'h4') : '') +
+          arr(b.rows).map(function (r, j) { return '<div>' + (has(r[0]) ? '<b>' + esc(r[0]) + ':</b> ' : '') + E('boxes.' + i + '.rows.' + j + '.1', esc(r[1])) + '</div>'; }).join('') +
+          (arr(b.ticks).length ? E('boxes.' + i + '.ticks', '<ul>' + b.ticks.map(function (x) { return '<li>' + esc(String(x).replace(/^[\s\u2713\u2714]+/, '')) + '</li>'; }).join('') + '</ul>', 'div') : '') +
+          (arr(b.text).length ? lines('boxes.' + i + '.text', b.text) : '') + (has(b.closing) ? E('boxes.' + i + '.closing', esc(b.closing), 'div', 'cl') : '') + '</div>');
+      }).join('') + '</div>';
+    }
+    function sectionsHtml() {
+      var list = arr(m.sections).filter(Boolean);
+      var addBar = function (id) { return ed ? '<div class="addbar' + (list.length ? '' : ' show') + '" contenteditable="false"><button type="button" data-act="addsec" data-after="' + esc(id) + '">＋ New section here</button></div>' : ''; };
+      var out = ed ? addBar('') : '';
+      list.forEach(function (x, pos) {
+        var i = x._id && x._id.charAt(0) === 's' ? +x._id.slice(1) : -1;
+        var isNew = !!x._added, b = isNew ? '+sections.' + x._n : 'sections.' + (i >= 0 ? i : pos);
+        var o2 = '';
+        if (isNew) {
+          o2 += E(b + '.heading', esc(x.heading || ''), 'h3') + E(b + '.text', arr(x.paragraphs).map(function (p) { return '<p>' + esc(p) + '</p>'; }).join(''), 'div', 'newtext');
+        } else {
+          if (has(x.heading)) o2 += E(b + '.heading', esc(x.heading), 'h3');
+          arr(x.paragraphs).forEach(function (p, j) {
+            var k = x._pk ? x._pk[j] : b + '.paragraphs.' + j;
+            o2 += /^\+/.test(k) ? B(k, E(k, esc(p), 'p')) : B(k, E(k, esc(p), 'p'));
+          });
+          arr(x.clauses).forEach(function (c, j) { if (c) o2 += B(b + '.clauses.' + j, '<div class="cla"><b>' + esc(c.number || (j + 1) + '.') + ' ' + E(b + '.clauses.' + j + '.title', esc(c.title || '')) + '</b> — ' + E(b + '.clauses.' + j + '.text', esc(c.text || '')) + '</div>'); });
+          if (arr(x.bullets).length) o2 += B(b + '.bullets', E(b + '.bullets', '<ul>' + x.bullets.map(function (t) { return '<li>' + esc(String(t).replace(/^[\s\u2713\u2714\u2022-]+/, '')) + '</li>'; }).join('') + '</ul>', 'div'));
+          if (arr(x.rows).length) o2 += B(b + '.rows', '<table>' + x.rows.map(function (r) { return '<tr><td style="width:38%;font-weight:700">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('') + '</table>');
+          if (x.table && arr(x.table.columns).length) {
+            var cols = x.table.columns, hi = typeof x.table.highlight === 'number' ? x.table.highlight : -1;
+            o2 += B(b + '.table', '<table style="margin-top:8px"><thead><tr>' + cols.map(function (c, ci) { return '<th class="' + (ci === hi ? 'hi ' : '') + (c.align === 'center' ? 'c' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+              arr(x.table.rows).map(function (r) {
+                if (r._group) return '<tr><td class="g" colspan="' + cols.length + '">' + esc(String(r._group).toUpperCase()) + '</td></tr>';
+                return '<tr>' + cols.map(function (c, ci) { var v = r[c.key] === undefined ? '' : String(r[c.key]); return '<td class="' + (ci === hi ? 'hi ' : '') + (ci ? 'c' : '') + '">' + (/^\s*[\u2713\u2714]\s*$/.test(v) ? '<span class="tick">✓</span>' : esc(v)) + '</td>'; }).join('') + '</tr>';
+              }).join('') + '</tbody></table>');
+          }
+        }
+        var tools = ed ? '<button type="button" data-act="up" title="Move up">↑</button><button type="button" data-act="down" title="Move down">↓</button>' + (isNew ? '' : '<button type="button" data-act="addp" title="Add a paragraph at the end of this section">＋ Paragraph</button>') : '';
+        var secHtml = '<div class="sec' + (isNew ? ' new' : '') + '"' + (ed ? ' data-sec="' + esc(x._id || ('s' + pos)) + '"' : '') + '>' + o2 + '</div>';
+        out += ed ? B(b, secHtml, tools) + addBar(x._id || ('s' + pos)) : secHtml;
+      });
+      return out;
+    }
+    function sigsHtml() {
+      var sg = arr(m.signatures).filter(Boolean);
+      if (!sg.length) return '';
+      return '<div class="sigs">' + sg.map(function (s, i) {
+        var mark = s.image && /^data:image\//.test(s.image) ? '<img alt="" src="' + esc(s.image) + '">' : s.typed && has(s.typed.text) ? '<div class="ty">' + esc(s.typed.text) + '</div>' : '';
+        return B('signatures.' + i, '<div class="sig"><small>' + esc(s.label) + '</small>' + mark + '<div class="ln">' + E('signatures.' + i + '.name', esc(s.name || '')) + '</div><div>' + E('signatures.' + i + '.title', esc(s.title || '')) + '</div>' + (has(s.date) ? '<div>' + esc(s.date) + '</div>' : '') + '</div>');
+      }).join('') + '</div>';
+    }
+    function noteHtml() { return has(m.note) || ed ? B('note', E('note', esc(m.note || ''), 'div', 'note')) : ''; }
+
+    var body = h.join('');
+    if (!o.standalone) {
+      // inside another page (the app, the client link): every rule only applies inside .edoc
+      var scoped = css(C).replace(/(^|\})\s*([^{}@]+)\{/g, function (x, br, sel) { return br + sel.split(',').map(function (q) { q = q.trim(); return /^(html|body|\*)$/.test(q) ? '.edoc' : '.edoc ' + q; }).join(',') + '{'; });
+      return '<div class="edoc"><style>' + scoped + '</style>' + body + '</div>';
+    }
+    return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + esc(o.title || m.title || 'Document') + '</title>' +
+      (o.fontsCss || '') + '<style>' + css(C) + '</style></head><body>' + body + '</body></html>';
+  }
+
+  function editableKeys(m) {
+    var keys = [];
+    var html = render(m, { editable: true });
+    var re = /data-k="([^"]+)"/g, x;
+    while ((x = re.exec(html))) keys.push(x[1].replace(/&amp;/g, '&'));
+    return keys;
+  }
+  return { render: render, applyOverrides: applyOverrides, editableKeys: editableKeys, hideableKeys: hideableKeys, fingerprints: fingerprints, prune: prune, esc: esc, TOP_HIDE: TOP_HIDE };
+})();
+</script>
+
+  <style>
+  .fmt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .fmt { display: flex; gap: 10px; align-items: center; border: 1px solid var(--line-2); border-radius: 14px; padding: 12px; background: var(--surface); cursor: pointer; text-align: left; font: inherit; color: inherit; }
+  .fmt:hover { border-color: var(--navy); box-shadow: 0 4px 14px rgba(28,42,90,.08); }
+  .fmt .ic { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 12px; flex: 0 0 38px; }
+  .fmt b { display: block; font-size: 14px; } .fmt small { color: var(--slate); font-size: 11.5px; }
+  .dv-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; position: sticky; top: 0; z-index: 5; background: var(--surface); padding: 8px 0 10px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+  .dv-wrap { background: #eef2f6; border-radius: 12px; padding: 10px; max-height: 70vh; overflow: auto; }
+  .dv-wrap .page { margin: 0 auto; }
+  .dv-hint { font-size: 12px; color: var(--slate); margin-bottom: 6px; }
+  .dv-design { background: var(--surface-2, #f4f7fa); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+  .studio .dv-wrap { max-height: 72vh; }
+  @media (max-width: 640px) { .studio .dv-bar { gap: 5px; } .studio .dv-bar .btn { padding: 6px 10px; font-size: 13px; min-height: 34px; } .studio .dv-hint { font-size: 11px; } .studio .dv-wrap { padding: 4px; max-height: 64vh; } }
+  .studio [contenteditable=true]:empty:before { content: 'Write here…'; color: #9aa6b5; }
+</style>
+<script>
+(function () {
+  var A = App, S = A.S, html = A.html, raw = A.raw, $ = A.$, $$ = A.$$, el = A.el;
+  var FORMATS = [
+    ['pdf', 'PDF', 'View, then download or print', '#b42318'],
+    ['html', 'Web page (.html)', 'One file, opens in any browser, fonts inside', '#e66a1f'],
+    ['docx', 'Word (.docx)', 'Opens in Word, ready to send', '#2b579a'],
+    ['gdoc', 'Google Docs', 'A Doc in your Drive — open and share', '#4285f4'],
+    ['xlsx', 'Excel (.xlsx)', 'Made by Google Sheets', '#217346'],
+    ['gsheet', 'Google Sheets', 'A Sheet in your Drive', '#0f9d58'],
+    ['pptx', 'PowerPoint (.pptx)', '16:9 slides, ready to present', '#d24726'],
+    ['gslides', 'Google Slides', 'A presentation in your Drive', '#f4b400'],
+    ['csv', 'CSV', 'The rows, for any spreadsheet', '#5b6478'],
+    ['drive', 'PDF in Drive', 'Saved in Drive → Documents', '#1c2a5a'],
+    ['link', 'Live link', 'Anyone with the link can open it — always up to date', '#1f6f9c']
+  ];
+  var LABEL = { invoice: 'invoice', quote: 'quotation', agreement: 'agreement', proposal: 'proposal', receipt: 'receipt', voucher: 'voucher', salary: 'salary slip', statement: 'statement' };
+
+  /** "Download / Save as": every format for one document. */
+  A.docMenu = function (kind, id, o) {
+    o = o || {};
+    var canLink = ['invoice', 'quote', 'agreement', 'proposal', 'receipt'].indexOf(kind) >= 0 && A.can('editor');
+    var editor = A.can('editor') && !(S.boot && S.boot.viewAs);
+    var box = el(String(html`<div class="stack-sm"><div class="fmt-grid">${FORMATS.filter(function (f) { return (f[0] !== 'link' || canLink) && (editor || ['pdf', 'html', 'csv', 'docx', 'pptx'].indexOf(f[0]) >= 0); }).map(function (f) {
+      return html`<button class="fmt" type="button" data-f="${f[0]}"><span class="ic" style="background:${f[3]}">${f[0] === 'gdoc' || f[0] === 'gsheet' || f[0] === 'gslides' ? 'G' : f[0].toUpperCase().slice(0, 4)}</span><span><b>${f[1]}</b><small>${f[2]}</small></span></button>`; })}</div>
+      ${editor ? html`<label class="check"><input type="checkbox" data-share> <span>Files in Drive: anyone with the link can view</span></label>` : html`<div class="tiny muted">Excel and Google files are made in the company Drive — an editor can make them.</div>`}
+      <div class="tiny muted">Every format shows the same document, with the texts you changed in “View &amp; edit”. Google files are made in your Drive → Everstone CRM → ${S.boot.company ? S.boot.company.name : 'company'} → Documents.</div></div>`));
+    var m = A.modal({ title: 'Download / save the ' + (LABEL[kind] || 'document'), body: box, wide: true });
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-f]'); if (!b) return;
+      var f = b.getAttribute('data-f'), share = !!($('[data-share]', box) && $('[data-share]', box).checked);
+      if (f === 'link') {
+        b.disabled = true;
+        A.rpc('docs.share', { kind: kind === 'receipt' ? 'receipt' : kind, id: id }).then(function (r) { if (A.copy) A.copy(r.url); A.toast('Live link copied: ' + r.url, { link: r.url }); }).catch(A.fail).then(function () { b.disabled = false; });
+        return;
+      }
+      if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (pf) { A.previewPdf(pf); }).catch(A.fail).then(function () { b.disabled = false; }); return; }
+      if (window.__demo && /^(gdoc|gsheet|gslides|xlsx|drive)$/.test(f)) { A.toast('In the live app this makes a real ' + b.querySelector('b').textContent + ' in your Google Drive. (The demo has no Drive.)'); return; }
+      b.disabled = true; var old = b.querySelector('small').textContent; b.querySelector('small').textContent = 'Making it…';
+      A.rpc('docs.export', { kind: kind, id: id, format: f, share: share }).then(function (r) {
+        if (r.base64) A.download(r, { direct: true });
+        if (r.url) { A.toast((r.base64 ? 'Downloaded. ' : '') + 'Saved in Drive: ' + r.name, { link: r.url }); if (!r.base64) window.open(r.url, '_blank', 'noopener'); }
+      }).catch(A.fail).then(function () { b.disabled = false; b.querySelector('small').textContent = old; });
+    });
+    return m;
+  };
+
+  // ------------------------------------------------------------------ View & edit (the document studio)
+  function getPath(o, path) {
+    var p = path.split('.');
+    for (var i = 0; i < p.length; i++) { if (o === null || o === undefined) return undefined; o = o[/^\d+$/.test(p[i]) ? +p[i] : p[i]]; }
+    return Array.isArray(o) ? o.join('\n') : o;
+  }
+  function readEditable(node) {
+    if (node.getAttribute('data-list')) {
+      var items = $$('li, div', node).filter(function (x) { return !x.querySelector('li, div'); }).map(function (x) { return x.textContent.trim(); }).filter(Boolean);
+      return (items.length ? items : node.innerText.split('\n').map(function (x) { return x.trim(); }).filter(Boolean)).join('\n');
+    }
+    if (/\.text$/.test(node.getAttribute('data-k') || '') && /^\+sections\./.test(node.getAttribute('data-k'))) {
+      var ps = $$('p, div', node).map(function (x) { return x.innerText.trim(); }).filter(Boolean);
+      return ps.length ? ps.join('\n\n') : node.innerText.trim();
+    }
+    return node.innerText.replace(/\s+\n/g, '\n').trim();
+  }
+  function clone(o) { return JSON.parse(JSON.stringify(o || {})); }
+  function norm(ov) {
+    ov = clone(ov);
+    if (!Array.isArray(ov['-hide'])) ov['-hide'] = [];
+    if (!ov['+para'] || typeof ov['+para'] !== 'object') ov['+para'] = {};
+    if (!Array.isArray(ov['+sections'])) ov['+sections'] = [];
+    return ov;
+  }
+  /** What is sent to the server: empty additions dropped, new sections renumbered in the saved order. */
+  function packed(ov, base) {
+    var out = clone(ov);
+    Object.keys(out['+para'] || {}).forEach(function (k) { out['+para'][k] = out['+para'][k].map(function (t) { return String(t || '').trim(); }).filter(Boolean); if (!out['+para'][k].length) delete out['+para'][k]; });
+    var keep = [], map = {};
+    (out['+sections'] || []).forEach(function (x, i) { if (String(x.heading || '').trim() || String(x.text || '').trim()) { map['n' + i] = 'n' + keep.length; keep.push({ heading: String(x.heading || '').trim(), text: String(x.text || '').trim() }); } });
+    out['+sections'] = keep;
+    if (out['~sections']) out['~sections'] = out['~sections'].map(function (id) { return /^n/.test(id) ? map[id] : id; }).filter(Boolean);
+    if (out['~sections'] && base) { // the natural order (originals, then new sections) is not a change
+      var nat = (base.sections || []).map(function (x, i) { return x ? 's' + i : null; }).filter(Boolean).concat(keep.map(function (x, i) { return 'n' + i; }));
+      if (out['~sections'].join() === nat.join()) delete out['~sections'];
+    }
+    ['-hide', '+sections', '~sections'].forEach(function (k) { if (Array.isArray(out[k]) && !out[k].length) delete out[k]; });
+    if (out['+para'] && !Object.keys(out['+para']).length) delete out['+para'];
+    return out;
+  }
+  function countChanges(ov) {
+    var n = 0;
+    Object.keys(ov || {}).forEach(function (k) {
+      if (k === '-hide' || k === '+sections') n += (ov[k] || []).length;
+      else if (k === '+para') Object.keys(ov[k] || {}).forEach(function (q) { n += (ov[k][q] || []).filter(function (t) { return String(t).trim(); }).length; });
+      else if (k !== '~sections') n++;
+    });
+    return n;
+  }
+  var STYLES = [['classic', 'Classic — navy band'], ['brand', 'Brand colours'], ['minimal', 'Minimal — light header']];
+
+  /**
+   * The document studio: the document exactly as the client sees it. Team members who may edit can click any
+   * text and type, remove any part (✕, and bring it back), add paragraphs and sections anywhere, move sections,
+   * and change the design of this one document. Save → every format (PDF, Word, Sheets, Slides, HTML, the
+   * client link) uses it. Amounts come from the records and never change here.
+   */
+  A.docView = function (kind, id, opts) {
+    opts = opts || {};
+    var box = el('<div class="studio"><div class="dv-bar"></div><div class="dv-design" hidden></div><div class="dv-hint" data-hint></div><div class="dv-wrap" data-doc></div></div>');
+    var state = { editing: false, data: null, ov: null, saved: '{}', clean: false };
+    var m = A.modal({ title: (LABEL[kind] ? LABEL[kind].charAt(0).toUpperCase() + LABEL[kind].slice(1) : 'Document'), body: box, wide: true, sticky: true });
+    var root = function () { return $('[data-doc]', box); };
+    function dirty() { return JSON.stringify(packed(state.ov || {}, state.data && state.data.base)) !== state.saved; }
+    /** Before asking "is anything unsaved?", take in what was typed (never during a re-draw: the page is the old one then). */
+    function typedDirty() { if (state.editing && !state.clean) collect(); return state.editing && dirty(); }
+    /** The order of the sections as the editor has it (also in the clean view, where the page has no markers). */
+    function currentOrder() { return DocHtml.applyOverrides(state.data.base, state.ov, { annotate: true }).sections.map(function (x) { return x._id; }); }
+
+    /** Everything typed so far goes into state.ov (before any re-draw). */
+    function collect() {
+      if (!state.editing || !state.ov) return;
+      var ov = state.ov, d = state.data;
+      $$('[data-k]', root()).forEach(function (node) {
+        var k = node.getAttribute('data-k'), val = readEditable(node), mm;
+        if ((mm = /^\+para\.(sections\.\d+)\.(\d+)$/.exec(k))) { if (ov['+para'][mm[1]]) ov['+para'][mm[1]][+mm[2]] = val; return; }
+        if ((mm = /^\+sections\.(\d+)\.(heading|text)$/.exec(k))) { if (ov['+sections'][+mm[1]]) ov['+sections'][+mm[1]][mm[2]] = val; return; }
+        if (val === node.getAttribute('data-init')) return; // not touched (also keeps texts that are made, like the footer)
+        var was = getPath(d.base, k);
+        if (String(was === undefined || was === null ? '' : was).trim() === val) delete ov[k]; else ov[k] = val;
+      });
+      var ids = $$('[data-sec]', root()).map(function (n) { return n.getAttribute('data-sec'); });
+      if (ids.length) ov['~sections'] = ids;
+    }
+
+    function draw(focusSel) {
+      var d = state.data;
+      var ed = state.editing && !state.clean;
+      var n = countChanges(state.editing ? state.ov : d.edits), unsaved = state.editing && dirty();
+      $('.dv-bar', box).innerHTML = String(html`${state.editing ? html`<button class="btn primary" type="button" data-v="save">💾 Save${unsaved ? ' *' : ''}</button>
+          <button class="btn" type="button" data-v="design">🎨 Design</button>
+          <button class="btn" type="button" data-v="addsec">＋ Section</button>
+          <button class="btn ghost" type="button" data-v="clean">${state.clean ? '✎ Back to editing' : '👁 Clean view'}</button>
+          ${unsaved ? html`<button class="btn ghost" type="button" data-v="undo">↶ Undo unsaved</button>` : ''}`
+        : html`${d.editable ? html`<button class="btn primary" type="button" data-v="edit">✎ Edit</button>` : ''}`}
+        <button class="btn" type="button" data-v="pdf">📄 PDF</button><button class="btn" type="button" data-v="formats">⬇ All formats…</button><button class="btn" type="button" data-v="print">🖨 Print</button>
+        ${d.editable && countChanges(d.edits) ? html`<button class="btn ghost" type="button" data-v="reset">↺ Original</button>` : ''}
+        <span class="grow"></span>${unsaved ? html`<span class="badge warn">Not saved yet</span>` : n ? html`<span class="badge gold">${n} change${n === 1 ? '' : 's'} saved</span>` : ''}`);
+      $('[data-hint]', box).innerHTML = ed ? 'Click any text and type (Ctrl+S saves). Hover a part for <b>✕</b> (remove), <b>↑ ↓</b> (move) and <b>＋ Paragraph</b>; <b>＋ New section here</b> appears between sections. Amounts and items come from your records — change them with <b>Edit</b> on the document itself.' : '';
+      var model = state.editing ? DocHtml.applyOverrides(d.base, state.ov, { annotate: !state.clean }) : d.model;
+      root().innerHTML = DocHtml.render(model, { editable: ed });
+      $$('[data-k]', root()).forEach(function (node) { node.setAttribute('data-init', readEditable(node)); });
+      if (focusSel) { var f = $(focusSel, root()); if (f) { f.focus(); try { var r = document.createRange(); r.selectNodeContents(f); var s2 = window.getSelection(); s2.removeAllRanges(); s2.addRange(r); } catch (e) { /* fine */ } f.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
+    }
+    function startEditing() { state.editing = true; state.clean = false; state.ov = norm(state.data.edits); state.saved = JSON.stringify(packed(state.ov, state.data.base)); draw(); }
+    function load() {
+      if (A.loadScriptFonts) A.loadScriptFonts();
+      return A.rpc('docs.forEdit', { kind: kind, id: id }).then(function (d) {
+        state.data = d;
+        var t = (d.model && d.model.title) || ''; if (t) $('.mh h2', m.el).textContent = t.charAt(0) + t.slice(1).toLowerCase() + (d.model.meta && d.model.meta[0] && d.model.meta[0].value ? ' · ' + d.model.meta[0].value : '');
+        if (d.editable && opts.edit !== false) startEditing(); else draw();
+      }).catch(function (e) { A.fail(e); });
+    }
+    function designPanel() {
+      var p = $('.dv-design', box), t = DocHtml.applyOverrides(state.data.base, state.ov, { annotate: true }).theme || {};
+      p.hidden = !p.hidden;
+      if (p.hidden) return;
+      p.innerHTML = String(html`<div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end">
+        <label class="field" style="min-width:210px"><span>Style</span><select data-d="style">${STYLES.map(function (x) { return html`<option value="${x[0]}" ${t.style === x[0] ? 'selected' : ''}>${x[1]}</option>`; })}</select></label>
+        <label class="field"><span>Main colour</span><input type="color" data-d="primary" value="${t.primary || '#1C2A5A'}" style="width:64px;height:38px;padding:2px"></label>
+        <label class="field"><span>Accent colour</span><input type="color" data-d="accent" value="${t.accent || '#C9A13B'}" style="width:64px;height:38px;padding:2px"></label>
+        <button class="btn sm" type="button" data-d="reset">Company design</button>
+        <span class="tiny muted">Only for this document. The company design is in Settings → Documents.</span></div>`);
+      $$('[data-d]', p).forEach(function (x) {
+        var ev = x.tagName === 'BUTTON' ? 'click' : 'input';
+        x.addEventListener(ev, function () {
+          collect();
+          if (x.dataset.d === 'reset') { ['theme.style', 'theme.primary', 'theme.accent'].forEach(function (k) { delete state.ov[k]; }); p.hidden = true; designPanel(); }
+          else state.ov['theme.' + x.dataset.d] = x.value;
+          draw();
+        });
+      });
+    }
+    function sectionIdOf(btn) { var blk = btn.closest('[data-b]'); var sec = blk && blk.querySelector('[data-sec]'); return sec ? sec.getAttribute('data-sec') : ''; }
+
+    box.addEventListener('click', function (e) {
+      var act = e.target.closest('[data-act]');
+      if (act && state.editing) {
+        e.preventDefault();
+        collect();
+        var ov = state.ov, a = act.getAttribute('data-act'), blk = act.closest('[data-b]');
+        var key = act.getAttribute('data-key') || (blk && blk.getAttribute('data-b'));
+        var focus = null;
+        if (a === 'hide' && key) { if (ov['-hide'].indexOf(key) < 0) ov['-hide'].push(key); }
+        if (a === 'show' && key) ov['-hide'] = ov['-hide'].filter(function (k) { return k !== key; });
+        if (a === 'drop' && key) {
+          var mm = /^\+para\.(sections\.\d+)\.(\d+)$/.exec(key), m2 = /^\+sections\.(\d+)$/.exec(key);
+          if (mm && ov['+para'][mm[1]]) ov['+para'][mm[1]].splice(+mm[2], 1);
+          if (m2) {
+            var gone = +m2[1];
+            ov['+sections'].splice(gone, 1);
+            ov['~sections'] = (ov['~sections'] || []).filter(function (x) { return x !== 'n' + gone; }).map(function (x) { var q = /^n(\d+)$/.exec(x); return q && +q[1] > gone ? 'n' + (+q[1] - 1) : x; });
+          }
+        }
+        if (a === 'up' || a === 'down') {
+          var ids = ov['~sections'] || [], sid = sectionIdOf(act), i = ids.indexOf(sid), j = a === 'up' ? i - 1 : i + 1;
+          if (i >= 0 && j >= 0 && j < ids.length) { ids[i] = ids[j]; ids[j] = sid; }
+        }
+        if (a === 'addp' && key) {
+          var list = ov['+para'][key] = ov['+para'][key] || [];
+          list.push('');
+          focus = '[data-k="+para.' + key + '.' + (list.length - 1) + '"]';
+        }
+        if (a === 'addsec') {
+          ov['+sections'].push({ heading: 'New section', text: '' });
+          var nid = 'n' + (ov['+sections'].length - 1), after = act.getAttribute('data-after') || '';
+          var order = (ov['~sections'] || []).filter(function (x) { return x !== nid; });
+          var at = after ? order.indexOf(after) + 1 : 0;
+          order.splice(at, 0, nid); ov['~sections'] = order;
+          focus = '[data-k="+sections.' + (ov['+sections'].length - 1) + '.heading"]';
+        }
+        draw(focus);
+        return;
+      }
+      var b = e.target.closest('[data-v]'); if (!b) return;
+      var v = b.getAttribute('data-v'), d = state.data;
+      if (v === 'edit') startEditing();
+      if (v === 'clean') { collect(); state.clean = !state.clean; draw(); }
+      if (v === 'undo') { if (confirm('Forget the changes you have not saved?')) { state.ov = norm(state.data.edits); draw(); } }
+      if (v === 'design') { collect(); designPanel(); }
+      if (v === 'addsec') { collect(); var ids2 = currentOrder(); state.clean = false; state.ov['+sections'].push({ heading: 'New section', text: '' }); state.ov['~sections'] = ids2.concat(['n' + (state.ov['+sections'].length - 1)]); draw('[data-k="+sections.' + (state.ov['+sections'].length - 1) + '.heading"]'); }
+      if (v === 'formats') { if (typedDirty()) { A.toast('Save first, so every format has your changes.'); return; } A.docMenu(kind, id); }
+      if (v === 'pdf') { if (typedDirty()) { A.toast('Save first, so the PDF has your changes.'); return; } b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }).then(function (f) { A.previewPdf(f); }).catch(A.fail).then(function () { b.disabled = false; }); }
+      if (v === 'print') {
+        if (state.editing) collect();
+        var pm = state.editing ? DocHtml.applyOverrides(d.base, state.ov) : d.model;
+        var w = window.open('', '_blank'); if (w) { w.document.write(DocHtml.render(pm, { standalone: true, title: d.fileName || 'Document' })); w.document.close(); setTimeout(function () { w.print(); }, 700); }
+      }
+      if (v === 'reset') { if (!confirm('Put the whole document back to the original (texts, removed parts, added sections, design)?')) return; A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: {} }).then(function (r) { state.data = r; A.toast('Back to the original.'); startEditing(); }).catch(A.fail); }
+      if (v === 'save') {
+        collect();
+        var out = packed(state.ov, d.base);
+        b.disabled = true;
+        A.rpc('docs.saveEdits', { kind: kind, id: id, overrides: out }).then(function (r) {
+          state.data = r; var n2 = countChanges(r.edits);
+          A.toast(n2 ? 'Saved. Every format now uses this version.' : 'Saved — this is the original document.');
+          startEditing();
+        }).catch(function (e2) { b.disabled = false; A.fail(e2); });
+      }
+    });
+    // closing with unsaved changes asks first (× and Escape)
+    $('.mh button', m.el).onclick = function () { if (typedDirty() && !confirm('Close without saving your changes?')) return; m.close(null); };
+    function onEsc(ev) {
+      if (!document.body.contains(box)) { document.removeEventListener('keydown', onEsc, true); return; }
+      if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'S') && state.editing) { ev.preventDefault(); var sv = $('[data-v=save]', box); if (sv && !sv.disabled) sv.click(); return; }
+      if (ev.key === 'Escape' && typedDirty()) { ev.stopImmediatePropagation(); ev.preventDefault(); if (confirm('Close without saving your changes?')) m.close(null); }
+    }
+    document.addEventListener('keydown', onEsc, true);
+    load();
+    return m;
+  };
+
+  // Every PDF button of a document (for team members) opens the studio; the plain PDF is one click away in it.
+  (function () {
+    var DOCS = {
+      'docs.pdf': function (a) { return { kind: a.kind, id: a.id }; },
+      'invoices.pdf': function (a) { return { kind: 'invoice', id: a.id }; },
+      'reports.receiptPdf': function (a) { return { kind: 'receipt', id: a.payment_id }; },
+      'reports.voucherPdf': function (a) { return { kind: 'voucher', id: a.expense_id }; },
+      'reports.statementPdf': function (a) { return { kind: 'statement', id: a.client_id }; }
+    };
+    var rpc0 = A.rpc;
+    A.rpc = function (method, args, o) {
+      var p = rpc0.apply(this, arguments);
+      if (!DOCS[method] || !(A.can && A.can('viewer'))) return p;
+      return p.then(function (f) { if (f && typeof f === 'object' && f.base64) { var x = DOCS[method](args || {}); if (x.id) Object.defineProperty(f, '_doc', { value: x, enumerable: false }); } return f; });
+    };
+    var dl0 = A.download;
+    A.download = function (file, o) {
+      if (file && file._doc && !(o && o.direct) && localStorage.getItem('el_pdf_direct') !== '1') return A.docView(file._doc.kind, file._doc.id);
+      return dl0.apply(this, arguments);
+    };
+  })();
+
+  // ------------------------------------------------------------------ buttons on the pages
+  (function () {
+    var def = S.views.invoice; if (!def) return;
+    var orig = def.render;
+    def.render = function (v, ctx) {
+      return Promise.resolve(orig(v, ctx)).then(function () {
+        var pdfBtn = v.querySelector('[data-x=pdf]'); if (!pdfBtn || v.querySelector('[data-dv]')) return;
+        A.rpc('invoices.get', { id: ctx.arg }).then(function (inv) {
+          var kind = inv.kind;
+          var b1 = el('<button class="btn primary" type="button" data-dv>✎ View &amp; edit</button>'), b2 = el('<button class="btn" type="button">⬇ All formats…</button>');
+          b1.onclick = function () { A.docView(kind, inv.id); };
+          b2.onclick = function () { A.docMenu(kind, inv.id); };
+          pdfBtn.parentNode.insertBefore(b2, pdfBtn.nextSibling); pdfBtn.parentNode.insertBefore(b1, pdfBtn.nextSibling);
+        }).catch(function () { /* the page still works */ });
+      });
+    };
+  })();
+})();
+</script>
+
+  <script>
+/* Everstone CRM 2.2 — Team & access: roles & features matrix, each person's own ticks, "View as", ownership hand-over.
+   Every rule here is also checked on the server (team_access.js); this page only shows and edits them. */
+(function (A) {
+  var html = A.html, raw = A.raw, $ = A.$, $$ = A.$$, S = A.S;
+  var OWNER_KEY = 'el_token_owner';
+
+  // ------------------------------------------------------------------ View as
+  A.viewAs = function (u) {
+    A.confirm({
+      title: 'View the app as ' + (u.display_name || u.name || u.username) + '?',
+      text: 'You will see exactly the menus, pages and data this person sees. It is read-only: nothing can be changed while you look. It is written in the audit log. Press “Back to me” at the top to return.',
+      ok: '👁 View as'
+    }).then(function (ok) {
+      if (!ok) return;
+      A.rpc('auth.viewAs', { user_id: u.id }).then(function (r) {
+        try { sessionStorage.setItem(OWNER_KEY, S.token); } catch (e) { /* private mode */ }
+        A.clearCache();
+        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) });
+      }).catch(A.fail);
+    });
+  };
+  A.viewAsEnd = function () {
+    var back = ''; try { back = sessionStorage.getItem(OWNER_KEY) || ''; sessionStorage.removeItem(OWNER_KEY); } catch (e) { back = ''; }
+    A.rpc('auth.viewAsEnd', {}, { quiet: true }).catch(function () {}).then(function () {
+      A.clearCache();
+      if (back) A.afterLogin({ token: back, user: {} }); else { A.S.token = ''; sessionStorage.removeItem('el_token'); A.showLogin('Please log in again.'); }
+    });
+  };
+  function banner() {
+    var old = $('#viewAsBar'); if (old) old.remove();
+    var b = S.boot && S.boot.viewAs; if (!b) return;
+    var bar = document.createElement('div');
+    bar.id = 'viewAsBar'; bar.className = 'viewas-bar'; bar.setAttribute('role', 'status');
+    bar.innerHTML = String(html`<span>👁 You are viewing the app as <b>${S.boot.user.display_name || S.boot.user.username}</b> (${A.roleName(S.boot.role)}) — read-only.</span><button type="button" class="btn sm" id="viewAsBack">↩ Back to me${b.byName ? ' (' + b.byName + ')' : ''}</button>`);
+    document.body.insertBefore(bar, document.body.firstChild);
+    $('#viewAsBack').onclick = A.viewAsEnd;
+  }
+  var prevShell = A.onShell;
+  A.onShell = function () { if (prevShell) prevShell.apply(this, arguments); banner(); };
+
+  // ------------------------------------------------------------------ helpers
+  function groups(catalog) {
+    var g = {}, order = [];
+    catalog.forEach(function (f) { if (!g[f.group]) { g[f.group] = []; order.push(f.group); } g[f.group].push(f); });
+    return order.map(function (k) { return { name: k, items: g[k] }; });
+  }
+  var ROLE_LABEL = { manager: 'Manager', editor: 'Editor', viewer: 'Viewer', staff: 'Team member' };
+
+  // ------------------------------------------------------------------ the page
+  A.view('access', {
+    title: 'Team & access', icon: 'users', group: 'Admin', level: 'admin',
+    render: function (v, ctx) {
+      return A.rpc('access.overview').then(function (o) {
+        if (!ctx.alive()) return;
+        draw(v, o);
+      });
+    }
+  });
+
+  function draw(v, o) {
+    var total = o.catalog.length;
+    v.innerHTML = String(html`${A.pageHead('Team & access', 'Who can use which part of the app. Untick a part for a whole role, or change it for one person. The server checks it on every action.', html`<button class="btn" type="button" data-go="/users">${A.icon('users')} Users</button>${o.isOwner ? html`<button class="btn danger" type="button" id="acOwner">👑 Hand over ownership</button>` : ''}`)}
+      <div class="stack">
+        <div class="card" style="padding:8px 10px"><h3 style="margin:6px 4px 10px">People</h3><div id="acPeople"></div></div>
+        <div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h3 style="margin:0">Roles & features</h3>
+          <div class="row" style="gap:6px">${o.isOwner ? html`<button class="btn sm" type="button" id="acReset">Back to defaults</button><button class="btn primary sm" type="button" id="acSave">Save roles</button>` : html`<span class="tiny muted">Only the owner can change this.</span>`}</div></div>
+          <p class="tiny muted">Admins and the owner always have everything. A tick never gives more than the role itself allows (for example a Viewer still cannot change anything).</p>
+          <div style="overflow:auto"><table class="tbl access-matrix"><thead><tr><th>Part of the app</th>${o.roles.map(function (r) { return html`<th class="c">${ROLE_LABEL[r] || r}</th>`; })}</tr></thead>
+          <tbody>${groups(o.catalog).map(function (g) {
+            return html`<tr class="grp"><td colspan="${o.roles.length + 1}">${g.name}</td></tr>${g.items.map(function (f) {
+              return html`<tr><td>${f.label}</td>${o.roles.map(function (r) { return html`<td class="c"><input type="checkbox" aria-label="${f.label} for ${ROLE_LABEL[r] || r}" data-r="${r}" data-k="${f.key}" ${o.matrix[r].indexOf(f.key) >= 0 ? 'checked' : ''} ${o.isOwner ? '' : 'disabled'}></td>`; })}</tr>`;
+            })}`;
+          })}</tbody></table></div>
+        </div>
+      </div>`);
+    $('#acPeople').appendChild(A.table({
+      rows: o.users, onRow: function (u) { person(u, o); },
+      cols: [
+        { label: 'Person', lead: true, render: function (u) { return html`<b>${u.name}</b> <span class="tiny muted mono">@${u.username}</span>`; } },
+        { label: 'Role', render: function (u) { return u.role === 'owner' ? A.badge('👑 Owner', 'info') : A.badge(A.roleName(u.role) || '—', u.role === 'admin' ? 'info' : u.role === 'client' ? 'advance' : ''); } },
+        { label: 'Can use', render: function (u) { return u.role === 'client' ? html`<span class="faint">Client portal</span>` : html`${u.on.length} / ${total}${u.add.length || u.remove.length ? html` · ${A.badge((u.add.length + u.remove.length) + ' custom', 'warn')}` : ''}`; } },
+        { label: '', render: function (u) {
+          if (!o.isOwner || u.id === o.me) return '';
+          return html`<button class="btn sm" type="button" data-va="${u.id}">👁 View as</button>${u.role !== 'owner' && u.role !== 'admin' && u.role !== 'client' ? html` <button class="btn sm" type="button" data-pf="${u.id}">Features</button>` : ''}`;
+        } }
+      ]
+    }));
+    $$('[data-va]', v).forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); A.viewAs(o.users.filter(function (u) { return u.id === b.dataset.va; })[0]); }; });
+    $$('[data-pf]', v).forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); features(o.users.filter(function (u) { return u.id === b.dataset.pf; })[0], o); }; });
+    if (o.isOwner) {
+      $('#acSave').onclick = function () {
+        var m = {}; o.roles.forEach(function (r) { m[r] = []; });
+        $$('.access-matrix input[type=checkbox]', v).forEach(function (c) { if (c.checked) m[c.dataset.r].push(c.dataset.k); });
+        A.rpc('access.saveMatrix', { matrix: m }).then(function (o2) { A.toast('Roles saved. People see the change on their next page load.'); draw(v, o2); }).catch(A.fail);
+      };
+      $('#acReset').onclick = function () {
+        A.confirm({ title: 'Back to the defaults?', text: 'Every role gets every part its level allows again. Each person’s own changes stay.', ok: 'Reset roles' }).then(function (ok) {
+          if (ok) A.rpc('access.saveMatrix', { reset: true }).then(function (o2) { A.toast('Back to the defaults.'); draw(v, o2); }).catch(A.fail);
+        });
+      };
+      $('#acOwner').onclick = function () { transfer(o); };
+    }
+  }
+
+  function person(u, o) {
+    var on = u.on;
+    A.modal({
+      title: u.name + ' (@' + u.username + ')',
+      body: html`<p class="muted small">${u.role === 'owner' ? 'The owner has everything.' : u.role === 'admin' ? 'Admins have everything.' : u.role === 'client' ? 'A client sees only the client portal.' : on.length + ' of ' + o.catalog.length + ' parts are on.'}</p>
+        ${u.role !== 'client' ? html`<div class="chips">${o.catalog.map(function (f) { return html`<span class="chip ${on.indexOf(f.key) >= 0 ? 'on' : 'off'}">${on.indexOf(f.key) >= 0 ? '✓' : '✕'} ${f.label}</span>`; })}</div>` : ''}`,
+      buttons: [
+        o.isOwner && u.id !== o.me ? { label: '👁 View as', onClick: function (c) { c(); A.viewAs(u); } } : null,
+        o.isOwner && ['manager', 'editor', 'viewer', 'staff'].indexOf(u.role) >= 0 ? { label: 'Features', cls: 'primary', onClick: function (c) { c(); features(u, o); } } : null,
+        { label: 'Close' }
+      ].filter(Boolean)
+    });
+  }
+
+  /** One person's ticks: starts from the role's defaults; each change is kept as "added" or "removed". */
+  function features(u, o) {
+    var base = o.matrix[u.role] || [];
+    var cur = {}; o.catalog.forEach(function (f) { cur[f.key] = u.on.indexOf(f.key) >= 0; });
+    A.modal({
+      title: 'Features for ' + u.name, wide: true,
+      body: html`<p class="small muted">Role: <b>${A.roleName(u.role)}</b>. Ticks start from the role’s defaults; a dot (•) marks a change made only for ${u.name}.</p>
+        <div class="feat-grid">${groups(o.catalog).map(function (g) {
+          return html`<div class="feat-col"><div class="tiny muted" style="font-weight:600;text-transform:uppercase;letter-spacing:.04em">${g.name}</div>${g.items.map(function (f) {
+            var custom = (base.indexOf(f.key) >= 0) !== cur[f.key];
+            return html`<label class="feat"><input type="checkbox" data-k="${f.key}" ${cur[f.key] ? 'checked' : ''}> <span>${f.label}</span> <span class="dot" ${custom ? '' : 'hidden'}>•</span></label>`;
+          })}</div>`;
+        })}</div>`,
+      buttons: [
+        { label: 'Role defaults', onClick: function () { $$('.feat-grid input').forEach(function (c) { c.checked = base.indexOf(c.dataset.k) >= 0; c.dispatchEvent(new Event('change')); }); } },
+        { label: 'Save', cls: 'primary', onClick: function (c) {
+          var add = [], remove = [];
+          $$('.feat-grid input').forEach(function (x) {
+            var inBase = base.indexOf(x.dataset.k) >= 0;
+            if (x.checked && !inBase) add.push(x.dataset.k);
+            if (!x.checked && inBase) remove.push(x.dataset.k);
+          });
+          A.rpc('access.savePerson', add.length || remove.length ? { user_id: u.id, add: add, remove: remove } : { user_id: u.id, reset: true }).then(function () {
+            c(); A.toast('Saved for ' + u.name + '.'); A.refresh();
+          }).catch(A.fail);
+        } },
+        { label: 'Cancel' }
+      ]
+    });
+    setTimeout(function () {
+      $$('.feat-grid input').forEach(function (x) {
+        x.addEventListener('change', function () { var d = x.parentNode.querySelector('.dot'); d.hidden = (base.indexOf(x.dataset.k) >= 0) === x.checked; });
+      });
+    }, 30);
+  }
+
+  function transfer(o) {
+    var choices = o.users.filter(function (u) { return u.id !== o.me && u.role !== 'client' && u.status !== 'disabled'; });
+    if (!choices.length) return A.toast('Add a team member first (Users → New user).');
+    A.form({
+      title: '👑 Hand over ownership', wide: true,
+      intro: 'The person you choose becomes the owner: they can manage every company, user, AI key and setting. You stay an admin in every company. This cannot be undone by you afterwards — only the new owner can hand it back.',
+      values: {},
+      fields: [
+        { name: 'user_id', label: 'New owner', type: 'select', options: choices.map(function (u) { return { value: u.id, label: u.name + ' (@' + u.username + ', ' + (A.roleName(u.role) || u.role) + ')' }; }), required: true, full: true },
+        { name: 'password', label: 'Your password', type: 'password', required: true, autocomplete: 'current-password' },
+        { name: 'phrase', label: 'Type TRANSFER OWNERSHIP', required: true, autocomplete: 'off' }
+      ],
+      submitLabel: 'Hand over',
+      onSubmit: function (x) {
+        return A.rpc('owner.transfer', x).then(function (r) {
+          A.toast(r.name + ' is now the owner. You are an admin.');
+          A.reloadBoot ? A.reloadBoot() : A.refresh();
+          setTimeout(function () { A.go('/access'); }, 600);
+        });
+      }
+    });
+  }
+})(App);
+</script>
+<style>
+.viewas-bar { position: sticky; top: 0; z-index: 95; display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; padding: 7px 14px; background: #7a3cff; color: #fff; font-size: 13.5px; }
+.viewas-bar .btn { background: #fff; color: #3d1d80; border: 0; }
+.access-matrix td.c, .access-matrix th.c { text-align: center; width: 92px; }
+.access-matrix tr.grp td { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted, #667); padding-top: 12px; }
+.access-matrix input[type=checkbox], .feat input[type=checkbox] { width: 18px; height: 18px; min-height: 0; accent-color: var(--brand, #0b6bcb); }
+.feat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px 18px; }
+.feat-col { display: flex; flex-direction: column; gap: 6px; }
+.feat { display: flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
+.feat .dot { color: #d97a00; font-weight: 700; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip.on { background: rgba(20,140,80,.12); color: #11683d; padding: 3px 9px; border-radius: 99px; font-size: 12.5px; }
+.chip.off { background: rgba(120,120,120,.12); color: #777; padding: 3px 9px; border-radius: 99px; font-size: 12.5px; text-decoration: line-through; }
+/* AI agent cards (app_admin AI page) */
+.ai-steps { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; white-space: normal; }
+.ai-step { font-size: 11.5px; padding: 2px 8px; border-radius: 99px; background: rgba(11,107,203,.10); color: #0b4f96; }
+.ai-step.bad { background: rgba(180,35,24,.10); color: #b42318; }
+.ai-card { white-space: normal; margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line, #dde3ea); background: var(--surface, #fff); }
+.ai-card .t { font-weight: 600; margin-bottom: 4px; }
+.ai-card.done { border-color: rgba(20,140,80,.45); }
+.ai-card.skipped { opacity: .6; }
+@media print { .viewas-bar { display: none !important; } }
+</style>
+
+  <script>
+/* Everstone CRM 2.2 — Online payments settings: bKash (tokenized checkout) and SSLCommerz.
+   Keys are sent once to the server and kept in Script Properties; they never come back to the browser. */
+(function (A) {
+  var html = A.html, raw = A.raw, $ = A.$, $$ = A.$$;
+
+  A.view('online-payments', {
+    title: 'Online payments', icon: 'plug', group: 'Admin', level: 'admin',
+    render: function (v, ctx) {
+      return A.rpc('pay.settings').then(function (s) { if (ctx.alive()) draw(v, s); });
+    }
+  });
+
+  function statusBadge(g) { return g.on ? A.badge(g.sandbox ? 'On · test mode' : 'On · LIVE', g.sandbox ? 'warn' : 'good') : A.badge('Off', ''); }
+
+  function draw(v, s) {
+    var owner = A.isSuper();
+    v.innerHTML = String(html`${A.pageHead('Online payments', 'Let clients pay an invoice with bKash or a card from their invoice link. The money is checked with bKash / SSLCommerz before it is recorded, and a receipt is made at once.')}
+      <div class="grid2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+        <div class="card"><div class="row between"><h3 style="margin:0"><span style="color:#e2136e">●</span> bKash</h3>${statusBadge(s.bkash)}</div>
+          <p class="small muted">From your bKash merchant account (tokenized checkout): App key, App secret, username and password. Start in test mode with the sandbox keys bKash gives you.</p>
+          ${s.bkash.has ? html`<p class="small">Saved: app key ${s.bkash.app_key}, user ${s.bkash.username}</p>` : ''}
+          <div class="row" style="gap:6px">${owner ? html`<button class="btn primary sm" type="button" data-set="bkash">${s.bkash.has ? 'Change' : 'Set up'}</button>` : ''}${s.bkash.has ? html`<button class="btn sm" type="button" data-test="bkash">Check keys</button>` : ''}</div></div>
+        <div class="card"><div class="row between"><h3 style="margin:0">💳 SSLCommerz</h3>${statusBadge(s.ssl)}</div>
+          <p class="small muted">Cards (Visa, Mastercard, Amex), mobile banking and net banking. You need a Store ID and Store password from SSLCommerz (a sandbox store for testing).</p>
+          ${s.ssl.has ? html`<p class="small">Saved: store ${s.ssl.store_id}</p>` : ''}
+          <div class="row" style="gap:6px">${owner ? html`<button class="btn primary sm" type="button" data-set="ssl">${s.ssl.has ? 'Change' : 'Set up'}</button>` : ''}${s.ssl.has ? html`<button class="btn sm" type="button" data-test="ssl">Check store</button>` : ''}</div></div>
+      </div>
+      <div class="card" style="margin-top:16px"><h3>How it works</h3>
+        <ol class="small" style="line-height:1.7;margin:0;padding-left:18px">
+          <li>Send an invoice as usual (e-mail, WhatsApp or the link). The client sees <b>Pay with bKash</b> / <b>Card / mobile banking</b> under the invoice.</li>
+          <li>They pay on the bKash or SSLCommerz page and come back to a “Payment received” page with their receipt.</li>
+          <li>The payment appears on the invoice (collected by: <b>${s.collector === 'bank' ? 'Company bank' : A.holderName(s.collector)}</b>), with a notification${A.S.boot.telegramReady ? ' and a Telegram message' : ''}.</li>
+        </ol>
+        <p class="tiny muted" style="margin-top:10px">Return address for the gateway (if they ask): <span class="mono">${s.callback || '—'}</span></p></div>
+      <div class="card" style="padding:8px 10px;margin-top:16px"><h3 style="margin:6px 4px 10px">Recent online payments</h3><div id="payList"></div></div>`);
+    $('#payList').appendChild(A.table({ rows: s.recent, empty: 'No online payments yet.', cols: [
+      { label: 'When', render: function (p) { return A.dateTime(p.at); } },
+      { label: 'Invoice', render: function (p) { return p.invoice; } },
+      { label: 'Method', render: function (p) { return (p.gateway === 'bkash' ? 'bKash' : 'SSLCommerz') + (p.mode === 'sandbox' ? ' (test)' : ''); } },
+      { label: 'Amount', render: function (p) { return p.amount; } },
+      { label: 'Result', render: function (p) { return p.status === 'paid' ? A.badge('Paid', 'good') : p.status === 'created' ? A.badge('Started', '') : p.status === 'review' ? A.badge('Check', 'warn') : A.badge(p.status, 'bad'); } },
+      { label: 'Reference', render: function (p) { return html`<span class="mono tiny">${p.trx || ''}</span>${p.error ? html`<div class="tiny muted">${p.error}</div>` : ''}`; } }
+    ] }));
+    $$('[data-test]', v).forEach(function (b) { b.onclick = function () {
+      b.disabled = true; A.rpc('pay.test', { gateway: b.dataset.test }).then(function (r) { A.toast(r.message); }).catch(A.fail).then(function () { b.disabled = false; });
+    }; });
+    $$('[data-set]', v).forEach(function (b) { b.onclick = function () { setup(b.dataset.set, s); }; });
+  }
+
+  function setup(g, s) {
+    var cur = s[g];
+    var common = [
+      { name: 'on', label: 'Turn on (clients see the button)', type: 'checkbox', full: true },
+      { name: 'mode', label: 'Mode', type: 'select', options: [['sandbox', 'Test mode (sandbox) — no real money'], ['live', 'LIVE — real payments']], full: true },
+      { name: 'collector', label: 'Who receives the money in the books', type: 'select', options: A.holderOptions(true, true), full: true, help: 'Usually the company bank (where bKash / SSLCommerz pays out).' },
+      { name: 'allow_partial', label: 'Let clients pay part of the balance', type: 'checkbox', full: true }
+    ];
+    var keys = g === 'bkash' ? [
+      { name: 'app_key', label: 'App key', autocomplete: 'off', help: cur.has ? 'Leave empty to keep the saved one.' : '' },
+      { name: 'app_secret', label: 'App secret', type: 'password', autocomplete: 'off' },
+      { name: 'username', label: 'Username', autocomplete: 'off' },
+      { name: 'password', label: 'Password', type: 'password', autocomplete: 'off' }
+    ] : [
+      { name: 'store_id', label: 'Store ID', autocomplete: 'off' },
+      { name: 'store_passwd', label: 'Store password', type: 'password', autocomplete: 'off', help: cur.has ? 'Leave empty to keep the saved one.' : '' }
+    ];
+    A.form({
+      title: g === 'bkash' ? 'bKash' : 'SSLCommerz', wide: true,
+      intro: 'Keys are kept in the server’s private settings (Script Properties), never in the Sheet, and never shown again.',
+      values: { on: cur.on || !cur.has ? '1' : '', mode: cur.sandbox === false ? 'live' : 'sandbox', collector: s.collector || 'bank', allow_partial: s.allow_partial ? '1' : '', username: cur.username || '', store_id: cur.store_id || '' },
+      fields: keys.concat(common),
+      submitLabel: 'Save',
+      onSubmit: function (x) {
+        if (x.mode === 'live' && !confirm('Turn on LIVE payments? Real money will move.')) return Promise.reject(new Error('Not saved.'));
+        var a = Object.assign({}, x, { gateway: g, on: !!x.on, sandbox: x.mode !== 'live', allow_partial: !!x.allow_partial });
+        delete a.mode;
+        return A.rpc('pay.saveSettings', a).then(function () { A.toast('Saved.'); A.refresh(); });
+      }
+    });
+  }
+})(App);
 </script>
 
   <script>App.start();</script>
