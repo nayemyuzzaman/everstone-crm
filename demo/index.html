@@ -305,6 +305,11 @@ var ROUTES = (function () {
   // ---- v2 public: Google sign-in, and the client link of a document (the secret link is the key)
   add('auth.google', 'public', false, function (ctx, a) { return Session.attach(Platform.googleLogin(a), a.company); });
   add('share.open', 'public', false, function (ctx, a) { return Documents.shareOpen(a); });
+  // the fast pages on GitHub (app.html, book.html, doc.html) ask for this once, then keep it in the browser
+  add('boot.info', 'public', false, function () {
+    var p = PropertiesService.getScriptProperties();
+    return { setup: !!p.getProperty('MASTER_ID'), brand: Brand.publicBrand(), googleClientId: p.getProperty('GOOGLE_CLIENT_ID') || '', version: APP.VERSION, publicUrl: APP.PUBLIC_URL || '' };
+  });
   add('share.pdf', 'public', false, function (ctx, a) { return Documents.sharePdf(a); });
   add('share.accept', 'public', false, function (ctx, a) { return Documents.shareAccept(a); });
   add('auth.resendOtp', 'public', false, function (ctx, a) { return Auth.resendOtp(a); });
@@ -2738,6 +2743,212 @@ var Live = (function () {
   }
   return { ping: ping, list: list, message: message, signOut: signOut };
 })();
+`,`/* data_admin.js */
+/**
+ * Everstone CRM 2.0 \u2014 Data & backups: see every record of every table, delete one or many at once (and bring them
+ * back), and "Start fresh" \u2014 empty the business records after a full copy is saved in Google Drive.
+ *
+ *   DataAdmin.overview  tables by group with counts, where the data lives in Drive, the backups folder
+ *   DataAdmin.rows      one table, searchable, with deleted rows on request
+ *   DataAdmin.remove    delete many rows (money, client and other rules are kept: Records.remove is used where it exists)
+ *   DataAdmin.restore   undo a delete
+ *   DataAdmin.wipe      owner only: password + typed phrase; copies the company database and the master database to
+ *                       Drive first ("Before fresh start"), then empties the chosen groups. Settings, logo, document
+ *                       design, users, partners and funds stay.
+ */
+var DataAdmin = (function () {
+  // table \u2192 [group, label, Records entity (if any)]
+  var T = {
+    Clients: ['clients', 'Clients', 'clients'], Contacts: ['clients', 'Client contacts', 'contacts'], Services: ['clients', 'Client services (monthly bills)', 'services'],
+    Milestones: ['clients', 'Project milestones', 'milestones'], Leads: ['clients', 'Leads', 'leads'], Activities: ['clients', 'Notes & activities', 'activities'],
+    Bookings: ['clients', 'Booked meetings', ''],
+    Invoices: ['money', 'Invoices, quotations, agreements', ''], RecurringInvoices: ['money', 'Repeating invoices', 'recurringInvoices'],
+    Payments: ['money', 'Payments received', 'payments'], Expenses: ['money', 'Expenses & salaries paid', 'expenses'], Adjustments: ['money', 'Adjustments (discounts, write-offs, tax)', 'adjustments'],
+    Settlements: ['money', 'Partner transfers', 'settlements'], Drawings: ['money', 'Partner drawings', 'drawings'], FundTransfers: ['money', 'Fund transfers', 'fundTransfers'],
+    Recurring: ['money', 'Recurring expenses', 'recurring'], Cycles: ['money', 'Cycles (closed months)', ''],
+    Projects: ['work', 'Projects', 'projects'], Tasks: ['work', 'Tasks', 'tasks'], TaskComments: ['work', 'Task comments', ''], TimeLogs: ['work', 'Time logs', ''],
+    Keywords: ['work', 'Keyword ranks', ''], KpiTargets: ['work', 'KPI targets', ''],
+    Employees: ['team', 'Employees', 'employees'], Attendance: ['team', 'Attendance', ''], Leaves: ['team', 'Leave', ''], Announcements: ['team', 'Announcements', 'announcements'],
+    Notifications: ['history', 'Notifications', ''], AuditLog: ['history', 'Audit log (who changed what)', ''],
+    BookingTypes: ['setup', 'Meeting types', ''], Partners: ['setup', 'Partners', ''], Funds: ['setup', 'Funds', ''], Rules: ['setup', 'Share rules', ''], Settings: ['setup', 'Settings', '']
+  };
+  var GROUPS = [
+    { key: 'money', label: 'Money', note: 'Invoices, payments, receipts, expenses, salaries, partner transfers' },
+    { key: 'clients', label: 'Clients & sales', note: 'Clients, their services, contacts, leads, notes, meetings' },
+    { key: 'work', label: 'Work', note: 'Projects, tasks, comments, time, keywords, KPI targets' },
+    { key: 'team', label: 'Team', note: 'Employees, attendance, leave, announcements' },
+    { key: 'history', label: 'History & alerts', note: 'Notifications and the audit log' },
+    { key: 'setup', label: 'Set-up (kept by "Start fresh")', note: 'Settings, partners, funds, rules, meeting types' }
+  ];
+  var NO_DELETE = { Settings: 1, Partners: 1, Funds: 1, Rules: 1, AuditLog: 1, Cycles: 1 };
+  var SYS = { id: 1, created_at: 1, created_by: 1, updated_at: 1, updated_by: 1, deleted_at: 1 };
+
+  function need(ctx) { if (!(ROLE_LEVEL[ctx.role] >= ROLE_LEVEL.admin)) throw forbidden('Only an admin can manage data.'); }
+  function table(name) { if (!T[name] || !COMPANY_SCHEMA[name]) throw new Error('Unknown table.'); return name; }
+
+  function overview(ctx) {
+    need(ctx);
+    var tables = Object.keys(T).filter(function (t) { return COMPANY_SCHEMA[t]; }).map(function (t) {
+      var all = DB.all(ctx.ssId, t, { withDeleted: true });
+      var live = all.filter(function (r) { return !r.deleted_at; }).length;
+      return { table: t, group: T[t][0], label: T[t][1], count: live, deleted: all.length - live, canDelete: !NO_DELETE[t] };
+    });
+    var bk = null; try { bk = Backup.list(ctx); } catch (e) { bk = null; }
+    return { groups: GROUPS, tables: tables, sheetUrl: 'https://docs.google.com/spreadsheets/d/' + ctx.ssId + '/edit', backupsUrl: bk ? bk.folderUrl : '', backups: bk ? bk.rows.slice(0, 5) : [],
+      company: ctx.company.name, canWipe: !!ctx.isSuper, phrase: 'DELETE ALL' };
+  }
+
+  function rows(ctx, a) {
+    need(ctx);
+    var t = table(a.table);
+    var list = DB.all(ctx.ssId, t, { withDeleted: !!a.deleted }).filter(function (r) { return a.deleted ? !!r.deleted_at : true; });
+    var q = String(a.q || '').toLowerCase().trim();
+    if (q) list = list.filter(function (r) { return JSON.stringify(r).toLowerCase().indexOf(q) >= 0; });
+    list.sort(function (x, y) { return String(y.date || y.created_at || '') < String(x.date || x.created_at || '') ? -1 : 1; });
+    var cols = (COMPANY_SCHEMA[t] || []).filter(function (c) { return !SYS[c] && !/_json$|^hash$|^salt$/.test(c); });
+    var page = Math.max(1, parseInt(a.page, 10) || 1), size = 100;
+    return { table: t, label: T[t][1], cols: cols, total: list.length, page: page, pages: Math.max(1, Math.ceil(list.length / size)), rows: list.slice((page - 1) * size, page * size), canDelete: !NO_DELETE[t] };
+  }
+
+  function remove(ctx, a) {
+    need(ctx);
+    var t = table(a.table);
+    if (NO_DELETE[t]) throw new Error(T[t][1] + ' cannot be deleted here (they keep the history right). Change them in Settings.');
+    var ids = (a.ids || []).slice(0, 500);
+    var ent = T[t][2], done = 0, failed = [];
+    ids.forEach(function (id) {
+      try {
+        if (ent) Records.remove(ctx, ent, id);
+        else {
+          var old = DB.get(ctx.ssId, t, id);
+          if (!old || old.deleted_at) throw new Error('Already deleted.');
+          DB.softDelete(ctx.ssId, t, id, ctx.username);
+          Audit.log(ctx, 'delete', t, id, old, null, 'Deleted from Data & backups');
+        }
+        done++;
+      } catch (e) { failed.push({ id: id, error: String(e.message || e) }); }
+    });
+    return { deleted: done, failed: failed };
+  }
+
+  function restore(ctx, a) {
+    need(ctx);
+    var t = table(a.table);
+    var done = 0;
+    (a.ids || []).slice(0, 500).forEach(function (id) {
+      var r = DB.get(ctx.ssId, t, id);
+      if (r && r.deleted_at) { DB.update(ctx.ssId, t, id, { deleted_at: '' }, ctx.username); Audit.log(ctx, 'restore', t, id, null, r, 'Brought back from Data & backups'); done++; }
+    });
+    return { restored: done };
+  }
+
+  /** Empty the chosen groups after a full copy in Drive. Owner only; password and the phrase are checked here. */
+  function wipe(ctx, a) {
+    if (!ctx.isSuper) throw forbidden('Only the owner can start fresh.');
+    if (String(a.phrase || '').trim() !== 'DELETE ALL') throw new Error('Type DELETE ALL in capital letters to confirm.');
+    var u = Master.get('Users', ctx.user.id);
+    var hash = Auth.hashPassword(String(a.password || ''), u.salt, parseInt(u.iterations, 10) || APP.PBKDF2_ITERATIONS);
+    if (!u.hash || !Auth.safeEqual(hash, u.hash)) throw new Error('Your password is not correct.');
+    var groups = (a.groups || []).filter(function (g) { return ['money', 'clients', 'work', 'team', 'history'].indexOf(g) >= 0; });
+    if (!groups.length) throw new Error('Choose at least one group to delete.');
+    // 1. a full copy first (the company database and the master database)
+    var stamp = Utilities.formatDate(new Date(), APP.TZ, 'yyyy-MM-dd HH-mm');
+    var folder = Setup.subFolderOf(Setup.rootFolder(), 'Backups');
+    var copy = DriveApp.getFileById(ctx.ssId).makeCopy(ctx.company.name + ' \u2014 before fresh start ' + stamp, folder);
+    DriveApp.getFileById(Master.id()).makeCopy('Master \u2014 before fresh start ' + stamp, folder);
+    // 2. empty the tables of the chosen groups (headers stay)
+    var cleared = [];
+    Object.keys(T).forEach(function (t) {
+      if (!COMPANY_SCHEMA[t] || groups.indexOf(T[t][0]) < 0) return;
+      DB.withLock(function () {
+        var sh = DB.sheet(ctx.ssId, t);
+        var last = sh.getLastRow(), cols = Math.max(1, sh.getLastColumn());
+        if (last > 1) {
+          var blank = []; for (var i = 0; i < last - 1; i++) { var row = []; for (var j = 0; j < cols; j++) row.push(''); blank.push(row); }
+          sh.getRange(2, 1, last - 1, cols).setValues(blank);
+        }
+        DB.bump(ctx.ssId, t);
+      });
+      cleared.push(t);
+    });
+    // 3. client logins of this company go with the clients; old document and booking links stop working
+    if (groups.indexOf('clients') >= 0) {
+      Master.all('Memberships').filter(function (m) { return m.company_id === ctx.companyId && m.role === 'client' && !m.deleted_at; }).forEach(function (m) {
+        DB.softDelete(Master.id(), 'Memberships', m.id, ctx.username);
+        var others = Master.all('Memberships').filter(function (x) { return x.user_id === m.user_id && x.id !== m.id && !x.deleted_at; });
+        if (!others.length) DB.update(Master.id(), 'Users', m.user_id, { status: 'disabled' }, ctx.username);
+      });
+    }
+    Master.all('Shares').filter(function (s) { return s.company_id === ctx.companyId && s.kind !== 'booking' && s.revoked !== '1'; }).forEach(function (s) {
+      DB.update(Master.id(), 'Shares', s.id, { revoked: '1' }, ctx.username);
+    });
+    DB.reset(); try { Compute.reset(); Company.reset(); } catch (e) { /* caches */ }
+    Audit.log(ctx, 'wipe', 'Data', '', null, { groups: groups, tables: cleared, backup: copy.getId() }, 'Started fresh: ' + groups.join(', ') + '. A full copy was saved first: ' + copy.getName());
+    Audit.master(ctx, 'wipe', 'Companies', ctx.companyId, null, null, 'Started fresh (' + groups.join(', ') + ') \u2014 backup ' + copy.getName());
+    return { cleared: cleared, backup: { name: copy.getName(), url: copy.getUrl() } };
+  }
+
+  return { overview: overview, rows: rows, remove: remove, restore: restore, wipe: wipe, GROUPS: GROUPS };
+})();
+
+(function () {
+  function add(name, level, fn) { ROUTES[name] = { level: level, company: true, fn: fn }; }
+  add('data.overview', 'admin', function (ctx) { return DataAdmin.overview(ctx); });
+  add('data.rows', 'admin', function (ctx, a) { return DataAdmin.rows(ctx, a); });
+  add('data.delete', 'admin', function (ctx, a) { return DataAdmin.remove(ctx, a); });
+  add('data.restore', 'admin', function (ctx, a) { return DataAdmin.restore(ctx, a); });
+  add('data.wipe', 'admin', function (ctx, a) { return DataAdmin.wipe(ctx, a); });
+})();
+
+/**
+ * Accounts at a glance: income, expenses and profit by month; expenses by category; income by method and kind;
+ * salaries; what clients still owe on invoices. Same money rules as the dashboard (payments in, expenses out, paisa).
+ */
+var Accounts = (function () {
+  function summary(ctx, a) {
+    if (!(ROLE_LEVEL[ctx.role] >= ROLE_LEVEL.viewer)) throw forbidden('You have view-only access.');
+    var today = DB.today();
+    var to = /^\\d{4}-\\d{2}-\\d{2}$/.test(a.to || '') ? a.to : today;
+    var from = /^\\d{4}-\\d{2}-\\d{2}$/.test(a.from || '') ? a.from : Ledger.addMonths(to.slice(0, 8) + '01', -11);
+    if (from > to) throw new Error('The start date is after the end date.');
+    var inR = function (d) { return d && d >= from && d <= to; };
+    var pays = DB.all(ctx.ssId, 'Payments').filter(function (p) { return inR(p.date) && p.status !== 'void'; });
+    var exps = DB.all(ctx.ssId, 'Expenses').filter(function (e) { return inR(e.date) && e.status !== 'void'; });
+    var months = {}, m0 = from.slice(0, 7);
+    for (var m = m0; m <= to.slice(0, 7); m = Ledger.addMonths(m + '-01', 1).slice(0, 7)) months[m] = { month: m, income: 0, expenses: 0, salaries: 0 };
+    var byCat = {}, byMethod = {}, byKind = {}, clients = {};
+    var cn = {}; DB.all(ctx.ssId, 'Clients', { withDeleted: true }).forEach(function (c) { cn[c.id] = c.name; });
+    pays.forEach(function (p) {
+      var v = Ledger.int(p.amount), k = p.date.slice(0, 7);
+      if (months[k]) months[k].income += v;
+      var meth = p.method || 'Other'; byMethod[meth] = (byMethod[meth] || 0) + v;
+      var kind = p.type === 'Other income' ? (p.income_category || 'Other income') : p.type === 'Refund' ? 'Refunds' : 'Client payments';
+      byKind[kind] = (byKind[kind] || 0) + v;
+      if (p.client_id) clients[p.client_id] = (clients[p.client_id] || 0) + v;
+    });
+    exps.forEach(function (e) {
+      var v = Ledger.int(e.amount), k = e.date.slice(0, 7);
+      if (months[k]) { months[k].expenses += v; if (e.employee_id) months[k].salaries += v; }
+      var cat = e.employee_id ? 'Salaries' : (e.category || 'Other'); byCat[cat] = (byCat[cat] || 0) + v;
+    });
+    var list = Object.keys(months).sort().map(function (k) { var x = months[k]; x.profit = x.income - x.expenses; return x; });
+    var tot = list.reduce(function (s, x) { s.income += x.income; s.expenses += x.expenses; s.salaries += x.salaries; return s; }, { income: 0, expenses: 0, salaries: 0 });
+    tot.profit = tot.income - tot.expenses;
+    var owed = 0, owedRows = [];
+    DB.all(ctx.ssId, 'Invoices').forEach(function (r) {
+      if (r.kind !== 'invoice' || r.status === 'cancelled' || r.status === 'draft') return;
+      var d = Invoices.decorate(ctx, r);
+      if (d.balance > 0) { owed += d.balance; owedRows.push({ id: r.id, number: r.number, client: d.client_name, due_date: r.due_date, balance: d.balance, overdue: r.due_date && r.due_date < today }); }
+    });
+    owedRows.sort(function (x, y) { return y.balance - x.balance; });
+    var pairs = function (o) { return Object.keys(o).map(function (k) { return { name: k, amount: o[k] }; }).sort(function (x, y) { return y.amount - x.amount; }); };
+    return { from: from, to: to, totals: tot, months: list, expensesByCategory: pairs(byCat), incomeByMethod: pairs(byMethod), incomeByKind: pairs(byKind),
+      topClients: pairs(clients).slice(0, 10).map(function (x) { return { name: cn[x.name] || 'Unknown client', amount: x.amount, id: x.name }; }),
+      owed: owed, owedRows: owedRows.slice(0, 15), counts: { payments: pays.length, expenses: exps.length } };
+  }
+  return { summary: summary };
+})();
+ROUTES['accounts.summary'] = { level: 'viewer', company: true, fn: function (ctx, a) { return Accounts.summary(ctx, a || {}); } };
 `,`/* db.js */
 /**
  * Everstone Ledger \u2014 Google Sheet database layer.
@@ -11021,11 +11232,11 @@ var App = (function () {
     'reports.history': 1, 'reports.yearly': 1, 'rules.history': 1, 'notifications.list': 1, 'invoices.list': 1, 'invoices.get': 1, 'team.get': 1,
     'team.kpis': 1, 'portal.get': 1, 'payroll.get': 1, 'audit.list': 1, 'users.list': 1, 'backups.list': 1,
     // v2 reads (shown at once from memory, refreshed in the background)
-    'dashboard.get': 1, 'work.board': 1, 'bookings.list': 1, 'google.setup': 1, 'work.myDay': 1, 'work.projects': 1, 'work.attendance': 1, 'work.leaves': 1, 'work.teamToday': 1, 'work.calendar': 1,
+    'dashboard.get': 1, 'work.board': 1, 'accounts.summary': 1, 'bookings.list': 1, 'google.setup': 1, 'work.myDay': 1, 'work.projects': 1, 'work.attendance': 1, 'work.leaves': 1, 'work.teamToday': 1, 'work.calendar': 1,
     'collections.matrix': 1, 'recurringInvoices.list': 1, 'signatures.list': 1, 'activity.list': 1, 'reports.charges': 1, 'notifications.mine': 1,
     'kpi.scorecard': 1, 'kpi.mine': 1, 'kpi.team': 1, 'keywords.list': 1, 'workspaces.list': 1, 'workspace.mine': 1, 'history.mine': 1 };
   // Calls that read only (never clear the memory).
-  var READONLY = { 'batch': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
+  var READONLY = { 'batch': 1, 'data.overview': 1, 'data.rows': 1, 'boot.info': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
     'users.loginLog': 1, 'invoices.fromBills': 1, 'invoices.pdf': 1, 'invoices.whatsapp': 1, 'reports.exportCycle': 1, 'reports.partnerPdf': 1, 'reports.yearlyPdf': 1,
     'reports.receiptPdf': 1, 'reports.statementPdf': 1, 'reports.voucherPdf': 1, 'portal.receiptPdf': 1, 'portal.statementPdf': 1, 'portal.invoicePdf': 1, 'ai.chat': 1,
     'presence.ping': 1, 'activity.heartbeat': 1, 'docs.pdf': 1, 'docs.model': 1, 'portal.docPdf': 1, 'work.payslip': 1, 'work.task': 1, 'history.record': 1, 'live.list': 1,
@@ -11591,8 +11802,26 @@ var App = (function () {
   }
 
   // ------------------------------------------------------------ downloads --
-  function download(file) {
+  function fileUrl(file) {
+    var bin = atob(file.base64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: file.mime || 'application/octet-stream' }));
+  }
+  /** v2: a PDF opens in a preview first \u2014 View, then Download, Open in a new tab or Print. */
+  function previewPdf(file) {
+    var url = fileUrl(file);
+    var box = el('<div class="stack-sm"><iframe title="Preview" style="width:100%;height:72vh;border:1px solid var(--line);border-radius:12px;background:#f4f8fb"></iframe>' +
+      '<div class="tiny muted">Not showing on this phone? Press \u201COpen in a new tab\u201D or \u201CDownload\u201D.</div></div>');
+    $('iframe', box).src = url;
+    modal({ title: file.filename || 'Preview', body: box, wide: true, onClose: function () { setTimeout(function () { URL.revokeObjectURL(url); }, 60000); }, buttons: [
+      { label: 'Print', onClick: function () { try { $('iframe', box).contentWindow.print(); } catch (e) { window.open(url, '_blank'); } } },
+      { label: 'Open in a new tab', onClick: function () { window.open(url, '_blank', 'noopener'); } },
+      { label: 'Download', cls: 'primary', onClick: function (close) { download(file, { direct: true }); close(true); } }
+    ] });
+  }
+  function download(file, opts) {
     if (!file) return;
+    if (file.base64 && /pdf/i.test(file.mime || file.filename || '') && !(opts && opts.direct) && localStorage.getItem('el_pdf_direct') !== '1') { previewPdf(file); return; }
     if (file.base64) {
       try {
         var bin = atob(file.base64), bytes = new Uint8Array(bin.length);
@@ -12055,11 +12284,11 @@ var App = (function () {
     money: money, moneyShort: moneyShort, moneyIn: moneyIn, mcls: mcls, today: today, date: date, dateTime: dateTime, ago: ago, initials: initials,
     partners: partners, holderName: holderName, holderOptions: holderOptions, clientName: clientName, clientOptions: clientOptions,
     fundName: fundName, poolOptions: poolOptions, userName: userName, setting: setting, cycleLabel: cycleLabel, cycleRow: cycleRow, cycleClosed: cycleClosed,
-    icon: icon, toast: toast, modal: modal, confirm: confirmBox, form: form, uploadIfAny: uploadIfAny, table: table, pager: pager, skeleton: skeleton,
+    icon: icon, toast: toast, modal: modal, previewPdf: previewPdf, confirm: confirmBox, form: form, uploadIfAny: uploadIfAny, table: table, pager: pager, skeleton: skeleton,
     badge: badge, statusBadge: statusBadge, kpi: kpi, seriesColor: seriesColor, stackBar: stackBar, hBars: hBars, columns: columns, axisMoney: axisMoney,
     download: download, csv: csv, view: view, go: go, refresh: refresh, reloadBoot: reloadBoot, pageHead: pageHead, closedBanner: closedBanner,
     popMenu: popMenu, logout: logout, logoutAll: logoutAll, toggleTheme: toggleTheme, optList: optList, applyTheme: applyTheme, render: render,
-    afterLogin: afterLogin, parse: parse, inNav: inNav, closeSidebar: closeSidebar,
+    afterLogin: afterLogin, showLogin: function (m) { if (!S.token) showLogin(m); }, parse: parse, inNav: inNav, closeSidebar: closeSidebar,
     forms: {}
   };
 })();
@@ -12631,6 +12860,7 @@ var App = (function () {
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
     { v: '2.0.0', date: '2026-12-17', items: [
+      'Google: Settings \u2192 Google (Client ID from the JSON file, direct links to every Google Cloud step, sign-in options by role); tasks go to each person\u2019s Google Calendar; a booking page where clients pick a free time and get a Meet link, e-mails and reminders.',
       'Duplicate an invoice for next month in one click (dates and month names move on); white logo on dark document headers; \u201C+ Add task\u201D right under every list and board column.',
       'Everstone CRM: new look, dropdown menus, Ctrl+K search, English / \u09AC\u09BE\u0982\u09B2\u09BE menus, appearance settings.',
       'Owner dashboard with next best actions; My day for the team; task board with timer, checklists and comments; projects.',
@@ -13985,6 +14215,7 @@ var App = (function () {
       { title: 'Documents', items: [
         ['quotes', 'Quotations & agreements', 'Prices and contracts the client accepts online', 'doc']] }] },
     { key: 'money', label: 'Money', icon: 'in', groups: [{ title: 'Income', items: [
+      ['accounts', 'Accounts (profit & loss)', 'Money in, money out, profit by month, to collect', 'reports'],
       ['invoices', 'Invoices', 'Numbered invoices, links, reminders, PDF', 'doc'],
       ['payments', 'Payments & receipts', 'Money received, numbered receipts', 'in'],
       ['collections', 'Collections by month', 'Which client paid which month', 'grid'],
@@ -14030,6 +14261,7 @@ var App = (function () {
       { title: 'System', items: [
         ['workspaces', 'Workspaces', 'Agencies using the platform, plans, seats', 'globe'],
         ['ai-connections', 'AI connections', 'AI providers and keys', 'plug'],
+        ['data', 'Data & backups', 'See, delete or bring back any record; start fresh', 'backup'],
         ['backups', 'Backups', 'Daily copies of your data', 'backup'],
         ['import', 'Import', 'Bring in old records', 'import']] }] },
     { key: 'help', label: 'Help', icon: 'help', groups: [{ items: [
@@ -14371,6 +14603,184 @@ var App = (function () {
     f.parentNode.insertBefore(orr, f);
   };
 })(App);
+<\/script>
+`,app_v2_data:`<style>
+  .dgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .dgrid .card h3 { margin: 0 0 4px; font-size: 15px; }
+  .dtab { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); cursor: pointer; font-size: 14px; }
+  .dtab:hover { color: var(--sky, #1f6f9c); }
+  .dtab .n { font-weight: 700; } .dtab .del { color: #b42318; font-size: 12px; margin-left: 6px; }
+  .danger-zone { border: 2px solid #f3c2bd; background: #fffafa; }
+  .dtable td { vertical-align: top; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dtable td.ck, .dtable th.ck { width: 34px; }
+  .kv { display: grid; grid-template-columns: 180px 1fr; gap: 4px 12px; font-size: 14px; }
+  .kv b { color: var(--slate); font-weight: 600; } .kv div { word-break: break-word; white-space: pre-wrap; }
+</style>
+<script>
+(function () {
+  var A = App, S = A.S, html = A.html, raw = A.raw, $ = A.$, $$ = A.$$, el = A.el;
+  var guide = A.guide || function () { return ''; };
+  var MONEY = /amount|total|subtotal|discount|^tax$|balance|salary|charge|fee_on_way|tax_deducted|writeoff|rate|price|est_value|target|achieved/;
+  function fmt(col, v) {
+    if (v === '' || v === null || v === undefined) return '';
+    if (MONEY.test(col) && /^-?\\d+$/.test(String(v)) && A.money) return A.money(v);
+    return String(v).length > 120 ? String(v).slice(0, 120) + '\u2026' : String(v);
+  }
+  function show(row, cols, label) {
+    var box = el('<div class="kv"></div>');
+    ['id'].concat(cols).concat(['created_at', 'created_by', 'updated_at', 'updated_by', 'deleted_at']).forEach(function (c) {
+      if (row[c] === undefined || row[c] === '') return;
+      box.appendChild(el('<b>' + A.esc(c) + '</b>')); var d = document.createElement('div'); d.textContent = MONEY.test(c) && /^-?\\d+$/.test(String(row[c])) && A.money ? A.money(row[c]) + '  (' + row[c] + ' paisa)' : String(row[c]); box.appendChild(d);
+    });
+    A.modal({ title: label, body: box, wide: true });
+  }
+
+  var tState = { table: '', q: '', deleted: false, page: 1 };
+  A.view('data', {
+    title: 'Data & backups', icon: 'backup', group: 'System', level: 'admin',
+    render: function (v, ctx) {
+      var qt = (ctx.query && ctx.query.t) || '';
+      if (qt !== tState.table) tState = { table: qt, q: '', deleted: false, page: 1 };
+      if (tState.table) return tableView(v);
+      return A.rpc('data.overview', {}).then(function (d) {
+        var by = {}; d.tables.forEach(function (t) { (by[t.group] = by[t.group] || []).push(t); });
+        var total = d.tables.filter(function (t) { return t.group !== 'setup'; }).reduce(function (s, t) { return s + t.count; }, 0);
+        v.innerHTML = String(html\`<div class="stack">\${A.pageHead(raw('Data <span class="hl">&amp; backups</span>'), total + ' business records \xB7 everything is saved in your Google Drive',
+          html\`<a class="btn" href="\${d.sheetUrl}" target="_blank" rel="noopener">\${A.icon('doc')} Open the database (Google Sheets) \u2197</a>\${d.backupsUrl ? html\`<a class="btn" href="\${d.backupsUrl}" target="_blank" rel="noopener">\${A.icon('backup')} Backups folder \u2197</a>\` : ''}<button class="btn primary" type="button" data-a="backup">\${A.icon('backup')} Back up now</button>\`)}
+          \${guide('Every record you add is saved at once in a Google Sheet in your own Google Drive, and a copy of the whole database is made every day in the Backups folder. Here you can open any list, see every record, and delete one or many at once. A deleted record can be brought back from \u201CShow deleted\u201D.', 'Click a list to see its records. Tick the ones you want and press Delete. To begin again with no old data, use \u201CStart fresh\u201D at the bottom.')}
+          <div class="dgrid">\${d.groups.map(function (g) { return html\`<div class="card"><h3>\${g.label}</h3><div class="tiny muted" style="margin-bottom:6px">\${g.note}</div>\${(by[g.key] || []).map(function (t) {
+            return html\`<div class="dtab" data-t="\${t.table}"><span>\${t.label}</span><span><span class="n">\${t.count}</span>\${t.deleted ? html\`<span class="del">\${t.deleted} deleted</span>\` : ''}</span></div>\`; })}</div>\`; })}</div>
+          \${d.backups.length ? html\`<div class="card"><div class="card-head"><h3>Latest backups</h3><a href="#" data-go="/backups">All backups and restore \u2192</a></div>\${d.backups.map(function (b) { return html\`<div class="dtab"><a href="\${b.url}" target="_blank" rel="noopener">\${b.name}</a></div>\`; })}</div>\` : ''}
+          <div class="card danger-zone"><div class="card-head"><h3>\u26A0 Start fresh \u2014 delete old data</h3></div>
+            <p class="small">Empties the lists you choose (for example all old payments, invoices, clients and tasks) so you can begin again. <b>First a full copy of everything is saved in your Google Drive</b> (Backups folder, \u201Cbefore fresh start\u201D), so nothing is lost for ever. Your company settings, logo, invoice design, signatures, users and partners stay.</p>
+            \${d.canWipe ? html\`<button class="btn danger" type="button" data-a="wipe">Start fresh\u2026</button>\` : html\`<div class="small muted">Only the owner can do this.</div>\`}</div>
+        </div>\`);
+        v.addEventListener('click', function (e) { var t = e.target.closest('[data-t]'); if (t) A.go('/data?t=' + t.getAttribute('data-t')); });
+        $('[data-a=backup]', v).onclick = function () { var b = this; b.disabled = true; A.rpc('backups.run', {}).then(function (r) { A.toast('Backup saved: ' + r.name, { link: r.url }); A.render(); }).catch(A.fail).then(function () { b.disabled = false; }); };
+        var w = $('[data-a=wipe]', v); if (w) w.onclick = function () { wipeForm(d); };
+      });
+    }
+  });
+
+  function tableView(v) {
+    return A.rpc('data.rows', { table: tState.table, q: tState.q, deleted: tState.deleted, page: tState.page }).then(function (d) {
+      var cols = d.cols.slice(0, 7);
+      v.innerHTML = String(html\`<div class="stack">\${A.pageHead(raw(A.esc(d.label)), d.total + (tState.deleted ? ' deleted' : '') + ' record' + (d.total === 1 ? '' : 's'),
+          html\`<button class="btn" type="button" data-a="back">\u2190 All lists</button><button class="btn" type="button" data-a="csv">\${A.icon('import')} CSV</button>\`)}
+        <div class="row" style="gap:8px;flex-wrap:wrap"><input data-q value="\${tState.q}" placeholder="Search in \${d.label.toLowerCase()}\u2026" style="max-width:340px">
+          <label class="check"><input type="checkbox" data-deleted\${raw(tState.deleted ? ' checked' : '')}> <span>Show deleted</span></label>
+          <span class="grow"></span>
+          \${d.canDelete ? (tState.deleted ? html\`<button class="btn primary" type="button" data-a="restore" disabled>Bring back selected</button>\` : html\`<button class="btn danger" type="button" data-a="del" disabled>Delete selected</button>\`) : html\`<span class="tiny muted">These keep the history right, so they are changed in Settings, not deleted.</span>\`}</div>
+        <div class="card" style="overflow:auto"><table class="tbl dtable"><thead><tr>\${d.canDelete ? html\`<th class="ck"><input type="checkbox" data-all aria-label="Select all"></th>\` : ''}\${cols.map(function (c) { return html\`<th>\${c.replace(/_/g, ' ')}</th>\`; })}<th></th></tr></thead>
+          <tbody>\${d.rows.length ? d.rows.map(function (r, i) { return html\`<tr>\${d.canDelete ? html\`<td class="ck"><input type="checkbox" data-id="\${r.id}"></td>\` : ''}\${cols.map(function (c) { return html\`<td title="\${r[c] || ''}">\${fmt(c, r[c])}</td>\`; })}<td><button class="btn sm ghost" type="button" data-view="\${i}">View</button></td></tr>\`; }) : html\`<tr><td colspan="\${cols.length + 2}" class="muted" style="padding:18px">Nothing here.</td></tr>\`}</tbody></table></div>
+        \${d.pages > 1 ? html\`<div class="row" style="justify-content:center;gap:8px"><button class="btn sm" type="button" data-p="\${d.page - 1}"\${raw(d.page <= 1 ? ' disabled' : '')}>\u2039</button><span class="small">Page \${d.page} of \${d.pages}</span><button class="btn sm" type="button" data-p="\${d.page + 1}"\${raw(d.page >= d.pages ? ' disabled' : '')}>\u203A</button></div>\` : ''}
+      </div>\`);
+      var sel = function () { return $$('[data-id]', v).filter(function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-id'); }); };
+      var btn = $('[data-a=del]', v) || $('[data-a=restore]', v);
+      var upd = function () { if (btn) { var n = sel().length; btn.disabled = !n; btn.textContent = (tState.deleted ? 'Bring back' : 'Delete') + (n ? ' ' + n : '') + ' selected'; } };
+      v.addEventListener('change', function (e) {
+        if (e.target.matches('[data-all]')) $$('[data-id]', v).forEach(function (c) { c.checked = e.target.checked; });
+        if (e.target.matches('[data-deleted]')) { tState.deleted = e.target.checked; tState.page = 1; A.render(); return; }
+        upd();
+      });
+      var q = $('[data-q]', v), qt = null;
+      q.addEventListener('input', function () { clearTimeout(qt); qt = setTimeout(function () { tState.q = q.value; tState.page = 1; A.render({ quiet: true }); }, 400); });
+      v.addEventListener('click', function (e) {
+        var vb = e.target.closest('[data-view]'); if (vb) { show(d.rows[+vb.getAttribute('data-view')], d.cols, d.label); return; }
+        var p = e.target.closest('[data-p]'); if (p && !p.disabled) { tState.page = +p.getAttribute('data-p'); A.render(); }
+      });
+      $('[data-a=back]', v).onclick = function () { A.go('/data'); };
+      $('[data-a=csv]', v).onclick = function () { A.csv(d.table + '.csv', [['id'].concat(d.cols)].concat(d.rows.map(function (r) { return [r.id].concat(d.cols.map(function (c) { return r[c]; })); }))); };
+      if (btn && !tState.deleted) btn.onclick = function () {
+        var ids = sel();
+        A.confirm({ title: 'Delete ' + ids.length + ' record' + (ids.length === 1 ? '' : 's') + '?', text: 'They disappear from every page and report. You can bring them back with \u201CShow deleted\u201D.', ok: 'Delete', danger: true }).then(function (ok) {
+          if (!ok) return;
+          A.rpc('data.delete', { table: d.table, ids: ids }).then(function (r) {
+            A.toast(r.deleted + ' deleted.' + (r.failed.length ? ' ' + r.failed.length + ' not deleted: ' + r.failed[0].error : ''), r.failed.length ? { error: true } : {});
+            A.render();
+          }).catch(A.fail);
+        });
+      };
+      if (btn && tState.deleted) btn.onclick = function () { A.rpc('data.restore', { table: d.table, ids: sel() }).then(function (r) { A.toast(r.restored + ' brought back.'); A.render(); }).catch(A.fail); };
+    });
+  }
+
+  // ============================================================= ACCOUNTS ==
+  var accRange = { k: '12m' };
+  function rangeOf(k) {
+    var t = A.today(), y = t.slice(0, 4), m = t.slice(0, 7);
+    var L = window.Ledger || {};
+    var addM = function (d, n) { return L.addMonths ? L.addMonths(d, n) : d; };
+    if (k === 'month') return { from: m + '-01', to: t };
+    if (k === 'last') { var f = addM(m + '-01', -1); return { from: f, to: L.addDays ? L.addDays(m + '-01', -1) : t }; }
+    if (k === 'year') return { from: y + '-01-01', to: t };
+    if (k === 'lastyear') return { from: (+y - 1) + '-01-01', to: (+y - 1) + '-12-31' };
+    if (k === 'custom') return { from: accRange.from, to: accRange.to };
+    return { from: addM(m + '-01', -11), to: t };
+  }
+  A.view('accounts', {
+    title: 'Accounts', icon: 'reports', group: 'Money', level: 'viewer',
+    render: function (v) {
+      var r = rangeOf(accRange.k);
+      return A.rpc('accounts.summary', r).then(function (d) {
+        var M = A.money, t = d.totals;
+        var max = Math.max.apply(null, d.months.map(function (x) { return Math.max(x.income, x.expenses, 1); }));
+        var bar = function (val, col) { return html\`<div style="height:8px;border-radius:4px;background:\${col};width:\${Math.max(2, Math.round(Math.abs(val) / max * 100))}%"></div>\`; };
+        var mon = function (k) { var p = k.split('-'); return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+p[1] - 1] + ' ' + p[0]; };
+        var list = function (rows, empty) { return rows.length ? rows.map(function (x) { return html\`<div class="dtab"><span>\${x.name}</span><b>\${M(x.amount)}</b></div>\`; }) : html\`<div class="muted small">\${empty}</div>\`; };
+        v.innerHTML = String(html\`<div class="stack">\${A.pageHead(raw('Company <span class="hl">accounts</span>'), A.date(d.from) + ' \u2013 ' + A.date(d.to) + ' \xB7 ' + d.counts.payments + ' payments \xB7 ' + d.counts.expenses + ' expenses',
+            html\`<select data-k style="width:auto">\${[['month', 'This month'], ['last', 'Last month'], ['12m', 'Last 12 months'], ['year', 'This year'], ['lastyear', 'Last year'], ['custom', 'Choose dates\u2026']].map(function (o) { return html\`<option value="\${o[0]}"\${raw(o[0] === accRange.k ? ' selected' : '')}>\${o[1]}</option>\`; })}</select>
+            <button class="btn" type="button" data-a="csv">\${A.icon('import')} Excel (CSV)</button>\`)}
+          \${accRange.k === 'custom' ? html\`<div class="row" style="gap:8px"><input type="date" data-from value="\${d.from}" style="width:auto"><input type="date" data-to value="\${d.to}" style="width:auto"><button class="btn sm primary" type="button" data-a="go">Show</button></div>\` : ''}
+          \${guide('Money in is every payment received (refunds take away). Money out is every expense, including salaries and transfer fees. Profit is the difference. \u201CTo collect\u201D is what clients still owe on sent invoices.', 'Pick a period. Click a number to see the payments or expenses behind it.')}
+          <div class="gstat">
+            <div class="card" data-go="/payments" style="cursor:pointer"><div class="small muted">Money in</div><div style="font-size:22px;font-weight:700;color:#0d6b47">\${M(t.income)}</div></div>
+            <div class="card" data-go="/expenses" style="cursor:pointer"><div class="small muted">Money out</div><div style="font-size:22px;font-weight:700;color:#b42318">\${M(t.expenses)}</div><div class="tiny muted">Salaries \${M(t.salaries)}</div></div>
+            <div class="card"><div class="small muted">Profit</div><div style="font-size:22px;font-weight:700;color:\${t.profit < 0 ? '#b42318' : 'var(--navy)'}">\${M(t.profit)}</div><div class="tiny muted">\${t.income ? Math.round(t.profit / t.income * 100) + '% of money in' : ''}</div></div>
+            <div class="card" data-go="/invoices" style="cursor:pointer"><div class="small muted">To collect (invoices)</div><div style="font-size:22px;font-weight:700">\${M(d.owed)}</div><div class="tiny muted">\${d.owedRows.filter(function (x) { return x.overdue; }).length} overdue</div></div>
+          </div>
+          <div class="card" style="overflow:auto"><div class="card-head"><h3>Month by month</h3></div><table class="tbl"><thead><tr><th>Month</th><th class="num">Money in</th><th class="num">Money out</th><th class="num">Profit</th><th style="width:30%"></th></tr></thead><tbody>
+            \${d.months.slice().reverse().map(function (x) { return html\`<tr><td>\${mon(x.month)}</td><td class="num">\${M(x.income)}</td><td class="num">\${M(x.expenses)}</td><td class="num" style="font-weight:700;color:\${x.profit < 0 ? '#b42318' : 'inherit'}">\${M(x.profit)}</td><td>\${bar(x.income, '#0d6b47')}<div style="height:3px"></div>\${bar(x.expenses, '#d9534f')}</td></tr>\`; })}
+            <tr style="font-weight:700"><td>Total</td><td class="num">\${M(t.income)}</td><td class="num">\${M(t.expenses)}</td><td class="num">\${M(t.profit)}</td><td></td></tr></tbody></table></div>
+          <div class="dgrid">
+            <div class="card"><h3>Money out by category</h3>\${list(d.expensesByCategory, 'No expenses.')}</div>
+            <div class="card"><h3>Money in by kind</h3>\${list(d.incomeByKind, 'No payments.')}<h3 style="margin-top:14px">By method</h3>\${list(d.incomeByMethod, '\u2014')}</div>
+            <div class="card"><h3>Top clients (paid)</h3>\${d.topClients.length ? d.topClients.map(function (x) { return html\`<div class="dtab" data-go="\${'/client/' + x.id}"><span>\${x.name}</span><b>\${M(x.amount)}</b></div>\`; }) : html\`<div class="muted small">No client payments.</div>\`}</div>
+          </div>
+          \${d.owedRows.length ? html\`<div class="card"><div class="card-head"><h3>Still to collect</h3></div>\${d.owedRows.map(function (x) { return html\`<div class="dtab" data-go="\${'/invoice/' + x.id}"><span>\${x.number} \xB7 \${x.client}\${x.overdue ? html\` <span class="badge bad">overdue</span>\` : ''}</span><b>\${M(x.balance)}</b></div>\`; })}</div>\` : ''}
+        </div>\`);
+        $('[data-k]', v).onchange = function () { accRange.k = this.value; if (accRange.k === 'custom') { accRange.from = d.from; accRange.to = d.to; } A.render(); };
+        var g = $('[data-a=go]', v); if (g) g.onclick = function () { accRange.from = $('[data-from]', v).value; accRange.to = $('[data-to]', v).value; A.render(); };
+        $('[data-a=csv]', v).onclick = function () { A.csv('accounts ' + d.from + ' to ' + d.to + '.csv', [['Month', 'Money in', 'Money out', 'Profit']].concat(d.months.map(function (x) { return [x.month, x.income / 100, x.expenses / 100, x.profit / 100]; }))); };
+      });
+    }
+  });
+
+  function wipeForm(d) {
+    var groups = d.groups.filter(function (g) { return g.key !== 'setup'; });
+    var counts = {}; d.tables.forEach(function (t) { counts[t.group] = (counts[t.group] || 0) + t.count; });
+    var body = el(String(html\`<div class="stack-sm">
+      <div class="alert warn"><div class="grow"><b>This empties the lists below for \${d.company}.</b> A full copy is saved in your Drive first. People will not see the old records any more, and old invoice/receipt links stop working.</div></div>
+      <div class="small muted">What to delete (untick what you want to keep):</div>
+      \${groups.map(function (g) { return html\`<label class="check"><input type="checkbox" data-g="\${g.key}" checked> <span><b>\${g.label}</b> \u2014 \${g.note} <span class="muted">(\${counts[g.key] || 0} records)</span></span></label>\`; })}
+      <div class="small muted">Kept: company settings, logo, invoice design, signatures, users and logins of your team, partners, funds, meeting types.</div>
+      <label class="field"><span>Type <b>DELETE ALL</b> to confirm</span><input data-phrase autocomplete="off"></label>
+      <label class="field"><span>Your password</span><input type="password" data-pw autocomplete="current-password"></label>
+      <div class="form-err hidden" role="alert"></div></div>\`));
+    var err = $('.form-err', body);
+    A.modal({ title: 'Start fresh', body: body, sticky: true, buttons: [
+      { label: 'Cancel' },
+      { label: 'Delete and start fresh', cls: 'danger', onClick: function (close, b) {
+        var gs = $$('[data-g]', body).filter(function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-g'); });
+        b.disabled = true; b.textContent = 'Saving a copy, then deleting\u2026 (up to a minute)';
+        A.rpc('data.wipe', { groups: gs, phrase: $('[data-phrase]', body).value, password: $('[data-pw]', body).value }).then(function (r) {
+          close(true);
+          A.toast('Done. ' + r.cleared.length + ' lists emptied. The full copy is in Drive: ' + r.backup.name, { link: r.backup.url });
+          return A.reloadBoot ? A.reloadBoot() : null;
+        }).then(function () { A.go(A.homePath()); }).catch(function (e) { err.textContent = e.message; err.classList.remove('hidden'); b.disabled = false; b.textContent = 'Delete and start fresh'; });
+      } }] });
+  }
+})();
 <\/script>
 `,app_v2_docs:`<script>
 /*
@@ -16994,6 +17404,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
   <?!= include('app_v2_docs') ?>
   <?!= include('app_v2_more') ?>
   <?!= include('app_v2_google') ?>
+  <?!= include('app_v2_data') ?>
   <script>App.start();<\/script>
 </body>
 </html>
@@ -20230,11 +20641,11 @@ var App = (function () {
     'reports.history': 1, 'reports.yearly': 1, 'rules.history': 1, 'notifications.list': 1, 'invoices.list': 1, 'invoices.get': 1, 'team.get': 1,
     'team.kpis': 1, 'portal.get': 1, 'payroll.get': 1, 'audit.list': 1, 'users.list': 1, 'backups.list': 1,
     // v2 reads (shown at once from memory, refreshed in the background)
-    'dashboard.get': 1, 'work.board': 1, 'bookings.list': 1, 'google.setup': 1, 'work.myDay': 1, 'work.projects': 1, 'work.attendance': 1, 'work.leaves': 1, 'work.teamToday': 1, 'work.calendar': 1,
+    'dashboard.get': 1, 'work.board': 1, 'accounts.summary': 1, 'bookings.list': 1, 'google.setup': 1, 'work.myDay': 1, 'work.projects': 1, 'work.attendance': 1, 'work.leaves': 1, 'work.teamToday': 1, 'work.calendar': 1,
     'collections.matrix': 1, 'recurringInvoices.list': 1, 'signatures.list': 1, 'activity.list': 1, 'reports.charges': 1, 'notifications.mine': 1,
     'kpi.scorecard': 1, 'kpi.mine': 1, 'kpi.team': 1, 'keywords.list': 1, 'workspaces.list': 1, 'workspace.mine': 1, 'history.mine': 1 };
   // Calls that read only (never clear the memory).
-  var READONLY = { 'batch': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
+  var READONLY = { 'batch': 1, 'data.overview': 1, 'data.rows': 1, 'boot.info': 1, 'session.flush': 1, 'auth.me': 1, 'ai.presets': 1, 'roles.info': 1, 'system.info': 1, 'companies.list': 1, 'ai.connections.list': 1,
     'users.loginLog': 1, 'invoices.fromBills': 1, 'invoices.pdf': 1, 'invoices.whatsapp': 1, 'reports.exportCycle': 1, 'reports.partnerPdf': 1, 'reports.yearlyPdf': 1,
     'reports.receiptPdf': 1, 'reports.statementPdf': 1, 'reports.voucherPdf': 1, 'portal.receiptPdf': 1, 'portal.statementPdf': 1, 'portal.invoicePdf': 1, 'ai.chat': 1,
     'presence.ping': 1, 'activity.heartbeat': 1, 'docs.pdf': 1, 'docs.model': 1, 'portal.docPdf': 1, 'work.payslip': 1, 'work.task': 1, 'history.record': 1, 'live.list': 1,
@@ -20800,8 +21211,26 @@ var App = (function () {
   }
 
   // ------------------------------------------------------------ downloads --
-  function download(file) {
+  function fileUrl(file) {
+    var bin = atob(file.base64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: file.mime || 'application/octet-stream' }));
+  }
+  /** v2: a PDF opens in a preview first — View, then Download, Open in a new tab or Print. */
+  function previewPdf(file) {
+    var url = fileUrl(file);
+    var box = el('<div class="stack-sm"><iframe title="Preview" style="width:100%;height:72vh;border:1px solid var(--line);border-radius:12px;background:#f4f8fb"></iframe>' +
+      '<div class="tiny muted">Not showing on this phone? Press “Open in a new tab” or “Download”.</div></div>');
+    $('iframe', box).src = url;
+    modal({ title: file.filename || 'Preview', body: box, wide: true, onClose: function () { setTimeout(function () { URL.revokeObjectURL(url); }, 60000); }, buttons: [
+      { label: 'Print', onClick: function () { try { $('iframe', box).contentWindow.print(); } catch (e) { window.open(url, '_blank'); } } },
+      { label: 'Open in a new tab', onClick: function () { window.open(url, '_blank', 'noopener'); } },
+      { label: 'Download', cls: 'primary', onClick: function (close) { download(file, { direct: true }); close(true); } }
+    ] });
+  }
+  function download(file, opts) {
     if (!file) return;
+    if (file.base64 && /pdf/i.test(file.mime || file.filename || '') && !(opts && opts.direct) && localStorage.getItem('el_pdf_direct') !== '1') { previewPdf(file); return; }
     if (file.base64) {
       try {
         var bin = atob(file.base64), bytes = new Uint8Array(bin.length);
@@ -21264,11 +21693,11 @@ var App = (function () {
     money: money, moneyShort: moneyShort, moneyIn: moneyIn, mcls: mcls, today: today, date: date, dateTime: dateTime, ago: ago, initials: initials,
     partners: partners, holderName: holderName, holderOptions: holderOptions, clientName: clientName, clientOptions: clientOptions,
     fundName: fundName, poolOptions: poolOptions, userName: userName, setting: setting, cycleLabel: cycleLabel, cycleRow: cycleRow, cycleClosed: cycleClosed,
-    icon: icon, toast: toast, modal: modal, confirm: confirmBox, form: form, uploadIfAny: uploadIfAny, table: table, pager: pager, skeleton: skeleton,
+    icon: icon, toast: toast, modal: modal, previewPdf: previewPdf, confirm: confirmBox, form: form, uploadIfAny: uploadIfAny, table: table, pager: pager, skeleton: skeleton,
     badge: badge, statusBadge: statusBadge, kpi: kpi, seriesColor: seriesColor, stackBar: stackBar, hBars: hBars, columns: columns, axisMoney: axisMoney,
     download: download, csv: csv, view: view, go: go, refresh: refresh, reloadBoot: reloadBoot, pageHead: pageHead, closedBanner: closedBanner,
     popMenu: popMenu, logout: logout, logoutAll: logoutAll, toggleTheme: toggleTheme, optList: optList, applyTheme: applyTheme, render: render,
-    afterLogin: afterLogin, parse: parse, inNav: inNav, closeSidebar: closeSidebar,
+    afterLogin: afterLogin, showLogin: function (m) { if (!S.token) showLogin(m); }, parse: parse, inNav: inNav, closeSidebar: closeSidebar,
     forms: {}
   };
 })();
@@ -23887,6 +24316,7 @@ var App = (function () {
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
     { v: '2.0.0', date: '2026-12-17', items: [
+      'Google: Settings → Google (Client ID from the JSON file, direct links to every Google Cloud step, sign-in options by role); tasks go to each person’s Google Calendar; a booking page where clients pick a free time and get a Meet link, e-mails and reminders.',
       'Duplicate an invoice for next month in one click (dates and month names move on); white logo on dark document headers; “+ Add task” right under every list and board column.',
       'Everstone CRM: new look, dropdown menus, Ctrl+K search, English / বাংলা menus, appearance settings.',
       'Owner dashboard with next best actions; My day for the team; task board with timer, checklists and comments; projects.',
@@ -24296,6 +24726,7 @@ var App = (function () {
       { title: 'Documents', items: [
         ['quotes', 'Quotations & agreements', 'Prices and contracts the client accepts online', 'doc']] }] },
     { key: 'money', label: 'Money', icon: 'in', groups: [{ title: 'Income', items: [
+      ['accounts', 'Accounts (profit & loss)', 'Money in, money out, profit by month, to collect', 'reports'],
       ['invoices', 'Invoices', 'Numbered invoices, links, reminders, PDF', 'doc'],
       ['payments', 'Payments & receipts', 'Money received, numbered receipts', 'in'],
       ['collections', 'Collections by month', 'Which client paid which month', 'grid'],
@@ -24341,6 +24772,7 @@ var App = (function () {
       { title: 'System', items: [
         ['workspaces', 'Workspaces', 'Agencies using the platform, plans, seats', 'globe'],
         ['ai-connections', 'AI connections', 'AI providers and keys', 'plug'],
+        ['data', 'Data & backups', 'See, delete or bring back any record; start fresh', 'backup'],
         ['backups', 'Backups', 'Daily copies of your data', 'backup'],
         ['import', 'Import', 'Bring in old records', 'import']] }] },
     { key: 'help', label: 'Help', icon: 'help', groups: [{ items: [
@@ -27065,6 +27497,185 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
       });
     }
   });
+})();
+</script>
+
+  <style>
+  .dgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .dgrid .card h3 { margin: 0 0 4px; font-size: 15px; }
+  .dtab { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); cursor: pointer; font-size: 14px; }
+  .dtab:hover { color: var(--sky, #1f6f9c); }
+  .dtab .n { font-weight: 700; } .dtab .del { color: #b42318; font-size: 12px; margin-left: 6px; }
+  .danger-zone { border: 2px solid #f3c2bd; background: #fffafa; }
+  .dtable td { vertical-align: top; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dtable td.ck, .dtable th.ck { width: 34px; }
+  .kv { display: grid; grid-template-columns: 180px 1fr; gap: 4px 12px; font-size: 14px; }
+  .kv b { color: var(--slate); font-weight: 600; } .kv div { word-break: break-word; white-space: pre-wrap; }
+</style>
+<script>
+(function () {
+  var A = App, S = A.S, html = A.html, raw = A.raw, $ = A.$, $$ = A.$$, el = A.el;
+  var guide = A.guide || function () { return ''; };
+  var MONEY = /amount|total|subtotal|discount|^tax$|balance|salary|charge|fee_on_way|tax_deducted|writeoff|rate|price|est_value|target|achieved/;
+  function fmt(col, v) {
+    if (v === '' || v === null || v === undefined) return '';
+    if (MONEY.test(col) && /^-?\d+$/.test(String(v)) && A.money) return A.money(v);
+    return String(v).length > 120 ? String(v).slice(0, 120) + '…' : String(v);
+  }
+  function show(row, cols, label) {
+    var box = el('<div class="kv"></div>');
+    ['id'].concat(cols).concat(['created_at', 'created_by', 'updated_at', 'updated_by', 'deleted_at']).forEach(function (c) {
+      if (row[c] === undefined || row[c] === '') return;
+      box.appendChild(el('<b>' + A.esc(c) + '</b>')); var d = document.createElement('div'); d.textContent = MONEY.test(c) && /^-?\d+$/.test(String(row[c])) && A.money ? A.money(row[c]) + '  (' + row[c] + ' paisa)' : String(row[c]); box.appendChild(d);
+    });
+    A.modal({ title: label, body: box, wide: true });
+  }
+
+  var tState = { table: '', q: '', deleted: false, page: 1 };
+  A.view('data', {
+    title: 'Data & backups', icon: 'backup', group: 'System', level: 'admin',
+    render: function (v, ctx) {
+      var qt = (ctx.query && ctx.query.t) || '';
+      if (qt !== tState.table) tState = { table: qt, q: '', deleted: false, page: 1 };
+      if (tState.table) return tableView(v);
+      return A.rpc('data.overview', {}).then(function (d) {
+        var by = {}; d.tables.forEach(function (t) { (by[t.group] = by[t.group] || []).push(t); });
+        var total = d.tables.filter(function (t) { return t.group !== 'setup'; }).reduce(function (s, t) { return s + t.count; }, 0);
+        v.innerHTML = String(html`<div class="stack">${A.pageHead(raw('Data <span class="hl">&amp; backups</span>'), total + ' business records · everything is saved in your Google Drive',
+          html`<a class="btn" href="${d.sheetUrl}" target="_blank" rel="noopener">${A.icon('doc')} Open the database (Google Sheets) ↗</a>${d.backupsUrl ? html`<a class="btn" href="${d.backupsUrl}" target="_blank" rel="noopener">${A.icon('backup')} Backups folder ↗</a>` : ''}<button class="btn primary" type="button" data-a="backup">${A.icon('backup')} Back up now</button>`)}
+          ${guide('Every record you add is saved at once in a Google Sheet in your own Google Drive, and a copy of the whole database is made every day in the Backups folder. Here you can open any list, see every record, and delete one or many at once. A deleted record can be brought back from “Show deleted”.', 'Click a list to see its records. Tick the ones you want and press Delete. To begin again with no old data, use “Start fresh” at the bottom.')}
+          <div class="dgrid">${d.groups.map(function (g) { return html`<div class="card"><h3>${g.label}</h3><div class="tiny muted" style="margin-bottom:6px">${g.note}</div>${(by[g.key] || []).map(function (t) {
+            return html`<div class="dtab" data-t="${t.table}"><span>${t.label}</span><span><span class="n">${t.count}</span>${t.deleted ? html`<span class="del">${t.deleted} deleted</span>` : ''}</span></div>`; })}</div>`; })}</div>
+          ${d.backups.length ? html`<div class="card"><div class="card-head"><h3>Latest backups</h3><a href="#" data-go="/backups">All backups and restore →</a></div>${d.backups.map(function (b) { return html`<div class="dtab"><a href="${b.url}" target="_blank" rel="noopener">${b.name}</a></div>`; })}</div>` : ''}
+          <div class="card danger-zone"><div class="card-head"><h3>⚠ Start fresh — delete old data</h3></div>
+            <p class="small">Empties the lists you choose (for example all old payments, invoices, clients and tasks) so you can begin again. <b>First a full copy of everything is saved in your Google Drive</b> (Backups folder, “before fresh start”), so nothing is lost for ever. Your company settings, logo, invoice design, signatures, users and partners stay.</p>
+            ${d.canWipe ? html`<button class="btn danger" type="button" data-a="wipe">Start fresh…</button>` : html`<div class="small muted">Only the owner can do this.</div>`}</div>
+        </div>`);
+        v.addEventListener('click', function (e) { var t = e.target.closest('[data-t]'); if (t) A.go('/data?t=' + t.getAttribute('data-t')); });
+        $('[data-a=backup]', v).onclick = function () { var b = this; b.disabled = true; A.rpc('backups.run', {}).then(function (r) { A.toast('Backup saved: ' + r.name, { link: r.url }); A.render(); }).catch(A.fail).then(function () { b.disabled = false; }); };
+        var w = $('[data-a=wipe]', v); if (w) w.onclick = function () { wipeForm(d); };
+      });
+    }
+  });
+
+  function tableView(v) {
+    return A.rpc('data.rows', { table: tState.table, q: tState.q, deleted: tState.deleted, page: tState.page }).then(function (d) {
+      var cols = d.cols.slice(0, 7);
+      v.innerHTML = String(html`<div class="stack">${A.pageHead(raw(A.esc(d.label)), d.total + (tState.deleted ? ' deleted' : '') + ' record' + (d.total === 1 ? '' : 's'),
+          html`<button class="btn" type="button" data-a="back">← All lists</button><button class="btn" type="button" data-a="csv">${A.icon('import')} CSV</button>`)}
+        <div class="row" style="gap:8px;flex-wrap:wrap"><input data-q value="${tState.q}" placeholder="Search in ${d.label.toLowerCase()}…" style="max-width:340px">
+          <label class="check"><input type="checkbox" data-deleted${raw(tState.deleted ? ' checked' : '')}> <span>Show deleted</span></label>
+          <span class="grow"></span>
+          ${d.canDelete ? (tState.deleted ? html`<button class="btn primary" type="button" data-a="restore" disabled>Bring back selected</button>` : html`<button class="btn danger" type="button" data-a="del" disabled>Delete selected</button>`) : html`<span class="tiny muted">These keep the history right, so they are changed in Settings, not deleted.</span>`}</div>
+        <div class="card" style="overflow:auto"><table class="tbl dtable"><thead><tr>${d.canDelete ? html`<th class="ck"><input type="checkbox" data-all aria-label="Select all"></th>` : ''}${cols.map(function (c) { return html`<th>${c.replace(/_/g, ' ')}</th>`; })}<th></th></tr></thead>
+          <tbody>${d.rows.length ? d.rows.map(function (r, i) { return html`<tr>${d.canDelete ? html`<td class="ck"><input type="checkbox" data-id="${r.id}"></td>` : ''}${cols.map(function (c) { return html`<td title="${r[c] || ''}">${fmt(c, r[c])}</td>`; })}<td><button class="btn sm ghost" type="button" data-view="${i}">View</button></td></tr>`; }) : html`<tr><td colspan="${cols.length + 2}" class="muted" style="padding:18px">Nothing here.</td></tr>`}</tbody></table></div>
+        ${d.pages > 1 ? html`<div class="row" style="justify-content:center;gap:8px"><button class="btn sm" type="button" data-p="${d.page - 1}"${raw(d.page <= 1 ? ' disabled' : '')}>‹</button><span class="small">Page ${d.page} of ${d.pages}</span><button class="btn sm" type="button" data-p="${d.page + 1}"${raw(d.page >= d.pages ? ' disabled' : '')}>›</button></div>` : ''}
+      </div>`);
+      var sel = function () { return $$('[data-id]', v).filter(function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-id'); }); };
+      var btn = $('[data-a=del]', v) || $('[data-a=restore]', v);
+      var upd = function () { if (btn) { var n = sel().length; btn.disabled = !n; btn.textContent = (tState.deleted ? 'Bring back' : 'Delete') + (n ? ' ' + n : '') + ' selected'; } };
+      v.addEventListener('change', function (e) {
+        if (e.target.matches('[data-all]')) $$('[data-id]', v).forEach(function (c) { c.checked = e.target.checked; });
+        if (e.target.matches('[data-deleted]')) { tState.deleted = e.target.checked; tState.page = 1; A.render(); return; }
+        upd();
+      });
+      var q = $('[data-q]', v), qt = null;
+      q.addEventListener('input', function () { clearTimeout(qt); qt = setTimeout(function () { tState.q = q.value; tState.page = 1; A.render({ quiet: true }); }, 400); });
+      v.addEventListener('click', function (e) {
+        var vb = e.target.closest('[data-view]'); if (vb) { show(d.rows[+vb.getAttribute('data-view')], d.cols, d.label); return; }
+        var p = e.target.closest('[data-p]'); if (p && !p.disabled) { tState.page = +p.getAttribute('data-p'); A.render(); }
+      });
+      $('[data-a=back]', v).onclick = function () { A.go('/data'); };
+      $('[data-a=csv]', v).onclick = function () { A.csv(d.table + '.csv', [['id'].concat(d.cols)].concat(d.rows.map(function (r) { return [r.id].concat(d.cols.map(function (c) { return r[c]; })); }))); };
+      if (btn && !tState.deleted) btn.onclick = function () {
+        var ids = sel();
+        A.confirm({ title: 'Delete ' + ids.length + ' record' + (ids.length === 1 ? '' : 's') + '?', text: 'They disappear from every page and report. You can bring them back with “Show deleted”.', ok: 'Delete', danger: true }).then(function (ok) {
+          if (!ok) return;
+          A.rpc('data.delete', { table: d.table, ids: ids }).then(function (r) {
+            A.toast(r.deleted + ' deleted.' + (r.failed.length ? ' ' + r.failed.length + ' not deleted: ' + r.failed[0].error : ''), r.failed.length ? { error: true } : {});
+            A.render();
+          }).catch(A.fail);
+        });
+      };
+      if (btn && tState.deleted) btn.onclick = function () { A.rpc('data.restore', { table: d.table, ids: sel() }).then(function (r) { A.toast(r.restored + ' brought back.'); A.render(); }).catch(A.fail); };
+    });
+  }
+
+  // ============================================================= ACCOUNTS ==
+  var accRange = { k: '12m' };
+  function rangeOf(k) {
+    var t = A.today(), y = t.slice(0, 4), m = t.slice(0, 7);
+    var L = window.Ledger || {};
+    var addM = function (d, n) { return L.addMonths ? L.addMonths(d, n) : d; };
+    if (k === 'month') return { from: m + '-01', to: t };
+    if (k === 'last') { var f = addM(m + '-01', -1); return { from: f, to: L.addDays ? L.addDays(m + '-01', -1) : t }; }
+    if (k === 'year') return { from: y + '-01-01', to: t };
+    if (k === 'lastyear') return { from: (+y - 1) + '-01-01', to: (+y - 1) + '-12-31' };
+    if (k === 'custom') return { from: accRange.from, to: accRange.to };
+    return { from: addM(m + '-01', -11), to: t };
+  }
+  A.view('accounts', {
+    title: 'Accounts', icon: 'reports', group: 'Money', level: 'viewer',
+    render: function (v) {
+      var r = rangeOf(accRange.k);
+      return A.rpc('accounts.summary', r).then(function (d) {
+        var M = A.money, t = d.totals;
+        var max = Math.max.apply(null, d.months.map(function (x) { return Math.max(x.income, x.expenses, 1); }));
+        var bar = function (val, col) { return html`<div style="height:8px;border-radius:4px;background:${col};width:${Math.max(2, Math.round(Math.abs(val) / max * 100))}%"></div>`; };
+        var mon = function (k) { var p = k.split('-'); return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+p[1] - 1] + ' ' + p[0]; };
+        var list = function (rows, empty) { return rows.length ? rows.map(function (x) { return html`<div class="dtab"><span>${x.name}</span><b>${M(x.amount)}</b></div>`; }) : html`<div class="muted small">${empty}</div>`; };
+        v.innerHTML = String(html`<div class="stack">${A.pageHead(raw('Company <span class="hl">accounts</span>'), A.date(d.from) + ' – ' + A.date(d.to) + ' · ' + d.counts.payments + ' payments · ' + d.counts.expenses + ' expenses',
+            html`<select data-k style="width:auto">${[['month', 'This month'], ['last', 'Last month'], ['12m', 'Last 12 months'], ['year', 'This year'], ['lastyear', 'Last year'], ['custom', 'Choose dates…']].map(function (o) { return html`<option value="${o[0]}"${raw(o[0] === accRange.k ? ' selected' : '')}>${o[1]}</option>`; })}</select>
+            <button class="btn" type="button" data-a="csv">${A.icon('import')} Excel (CSV)</button>`)}
+          ${accRange.k === 'custom' ? html`<div class="row" style="gap:8px"><input type="date" data-from value="${d.from}" style="width:auto"><input type="date" data-to value="${d.to}" style="width:auto"><button class="btn sm primary" type="button" data-a="go">Show</button></div>` : ''}
+          ${guide('Money in is every payment received (refunds take away). Money out is every expense, including salaries and transfer fees. Profit is the difference. “To collect” is what clients still owe on sent invoices.', 'Pick a period. Click a number to see the payments or expenses behind it.')}
+          <div class="gstat">
+            <div class="card" data-go="/payments" style="cursor:pointer"><div class="small muted">Money in</div><div style="font-size:22px;font-weight:700;color:#0d6b47">${M(t.income)}</div></div>
+            <div class="card" data-go="/expenses" style="cursor:pointer"><div class="small muted">Money out</div><div style="font-size:22px;font-weight:700;color:#b42318">${M(t.expenses)}</div><div class="tiny muted">Salaries ${M(t.salaries)}</div></div>
+            <div class="card"><div class="small muted">Profit</div><div style="font-size:22px;font-weight:700;color:${t.profit < 0 ? '#b42318' : 'var(--navy)'}">${M(t.profit)}</div><div class="tiny muted">${t.income ? Math.round(t.profit / t.income * 100) + '% of money in' : ''}</div></div>
+            <div class="card" data-go="/invoices" style="cursor:pointer"><div class="small muted">To collect (invoices)</div><div style="font-size:22px;font-weight:700">${M(d.owed)}</div><div class="tiny muted">${d.owedRows.filter(function (x) { return x.overdue; }).length} overdue</div></div>
+          </div>
+          <div class="card" style="overflow:auto"><div class="card-head"><h3>Month by month</h3></div><table class="tbl"><thead><tr><th>Month</th><th class="num">Money in</th><th class="num">Money out</th><th class="num">Profit</th><th style="width:30%"></th></tr></thead><tbody>
+            ${d.months.slice().reverse().map(function (x) { return html`<tr><td>${mon(x.month)}</td><td class="num">${M(x.income)}</td><td class="num">${M(x.expenses)}</td><td class="num" style="font-weight:700;color:${x.profit < 0 ? '#b42318' : 'inherit'}">${M(x.profit)}</td><td>${bar(x.income, '#0d6b47')}<div style="height:3px"></div>${bar(x.expenses, '#d9534f')}</td></tr>`; })}
+            <tr style="font-weight:700"><td>Total</td><td class="num">${M(t.income)}</td><td class="num">${M(t.expenses)}</td><td class="num">${M(t.profit)}</td><td></td></tr></tbody></table></div>
+          <div class="dgrid">
+            <div class="card"><h3>Money out by category</h3>${list(d.expensesByCategory, 'No expenses.')}</div>
+            <div class="card"><h3>Money in by kind</h3>${list(d.incomeByKind, 'No payments.')}<h3 style="margin-top:14px">By method</h3>${list(d.incomeByMethod, '—')}</div>
+            <div class="card"><h3>Top clients (paid)</h3>${d.topClients.length ? d.topClients.map(function (x) { return html`<div class="dtab" data-go="${'/client/' + x.id}"><span>${x.name}</span><b>${M(x.amount)}</b></div>`; }) : html`<div class="muted small">No client payments.</div>`}</div>
+          </div>
+          ${d.owedRows.length ? html`<div class="card"><div class="card-head"><h3>Still to collect</h3></div>${d.owedRows.map(function (x) { return html`<div class="dtab" data-go="${'/invoice/' + x.id}"><span>${x.number} · ${x.client}${x.overdue ? html` <span class="badge bad">overdue</span>` : ''}</span><b>${M(x.balance)}</b></div>`; })}</div>` : ''}
+        </div>`);
+        $('[data-k]', v).onchange = function () { accRange.k = this.value; if (accRange.k === 'custom') { accRange.from = d.from; accRange.to = d.to; } A.render(); };
+        var g = $('[data-a=go]', v); if (g) g.onclick = function () { accRange.from = $('[data-from]', v).value; accRange.to = $('[data-to]', v).value; A.render(); };
+        $('[data-a=csv]', v).onclick = function () { A.csv('accounts ' + d.from + ' to ' + d.to + '.csv', [['Month', 'Money in', 'Money out', 'Profit']].concat(d.months.map(function (x) { return [x.month, x.income / 100, x.expenses / 100, x.profit / 100]; }))); };
+      });
+    }
+  });
+
+  function wipeForm(d) {
+    var groups = d.groups.filter(function (g) { return g.key !== 'setup'; });
+    var counts = {}; d.tables.forEach(function (t) { counts[t.group] = (counts[t.group] || 0) + t.count; });
+    var body = el(String(html`<div class="stack-sm">
+      <div class="alert warn"><div class="grow"><b>This empties the lists below for ${d.company}.</b> A full copy is saved in your Drive first. People will not see the old records any more, and old invoice/receipt links stop working.</div></div>
+      <div class="small muted">What to delete (untick what you want to keep):</div>
+      ${groups.map(function (g) { return html`<label class="check"><input type="checkbox" data-g="${g.key}" checked> <span><b>${g.label}</b> — ${g.note} <span class="muted">(${counts[g.key] || 0} records)</span></span></label>`; })}
+      <div class="small muted">Kept: company settings, logo, invoice design, signatures, users and logins of your team, partners, funds, meeting types.</div>
+      <label class="field"><span>Type <b>DELETE ALL</b> to confirm</span><input data-phrase autocomplete="off"></label>
+      <label class="field"><span>Your password</span><input type="password" data-pw autocomplete="current-password"></label>
+      <div class="form-err hidden" role="alert"></div></div>`));
+    var err = $('.form-err', body);
+    A.modal({ title: 'Start fresh', body: body, sticky: true, buttons: [
+      { label: 'Cancel' },
+      { label: 'Delete and start fresh', cls: 'danger', onClick: function (close, b) {
+        var gs = $$('[data-g]', body).filter(function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-g'); });
+        b.disabled = true; b.textContent = 'Saving a copy, then deleting… (up to a minute)';
+        A.rpc('data.wipe', { groups: gs, phrase: $('[data-phrase]', body).value, password: $('[data-pw]', body).value }).then(function (r) {
+          close(true);
+          A.toast('Done. ' + r.cleared.length + ' lists emptied. The full copy is in Drive: ' + r.backup.name, { link: r.backup.url });
+          return A.reloadBoot ? A.reloadBoot() : null;
+        }).then(function () { A.go(A.homePath()); }).catch(function (e) { err.textContent = e.message; err.classList.remove('hidden'); b.disabled = false; b.textContent = 'Delete and start fresh'; });
+      } }] });
+  }
 })();
 </script>
 
