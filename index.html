@@ -76,8 +76,10 @@
     f.addEventListener('load', function () { setTimeout(hide, 25000); });
     setTimeout(function () { document.getElementById('slow').style.visibility = 'visible'; }, 12000);
     // A document link (…/everstone-crm/?d=…) opens that document's page; everything else opens the app.
-    var d = new URLSearchParams(location.search).get('d');
-    f.src = APP_URL + (d && /^[A-Za-z0-9]{20,64}$/.test(d) ? '?d=' + d : '');
+    // A booking link (?book=…) opens the booking page; ?bm=… opens a client's own booking (cancel / change).
+    var q = new URLSearchParams(location.search), ok = function (v) { return v && /^[A-Za-z0-9]{20,64}$/.test(v); };
+    var d = q.get('d'), book = q.get('book'), bm = q.get('bm');
+    f.src = APP_URL + (ok(d) ? '?d=' + d : ok(book) ? '?book=' + book : ok(bm) ? '?bm=' + bm : '');
   </script>
 </body>
 </html>
