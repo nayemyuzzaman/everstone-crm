@@ -1223,6 +1223,38 @@ var Auth = (function () {
     if (left <= 0) return;
     CacheService.getScriptCache().put(sessKey(token), JSON.stringify(s), Math.min(21600, left));
   }
+  // v2.5.1: logins are also kept in a small table (hashed key, never the token), so the 6-hour server cache
+  // running out \u2014 or the script being redeployed \u2014 never logs anyone out. "View as" stays cache-only on purpose.
+  function storeSession(token, s) {
+    try {
+      DB.quiet(function () { DB.insert(Master.id(), 'Sessions', { key: sessKey(token), user_id: s.uid, session_version: String(s.v), expires_at: String(s.exp), made_at: DB.now(), seen_at: DB.now() }, 'system'); });
+      if (Math.random() < 0.05) cleanSessions();
+    } catch (e) { /* the cache session still works for 6 hours */ }
+  }
+  function findSession(token) {
+    var k = sessKey(token);
+    var row = Master.all('Sessions').filter(function (r) { return r.key === k && !r.deleted_at; })[0];
+    if (!row) return null;
+    var exp = parseInt(row.expires_at, 10) || 0;
+    if (Date.now() > exp) { DB.quiet(function () { DB.softDelete(Master.id(), 'Sessions', row.id, 'system'); }); return null; }
+    var s = { uid: row.user_id, v: row.session_version, exp: exp, t: Date.parse(row.made_at) || Date.now(), seen: 0, row: row.id };
+    putSession(token, s); // back into the fast cache
+    return s;
+  }
+  function dropSession(token) {
+    try {
+      var k = sessKey(token);
+      Master.all('Sessions').forEach(function (r) { if (r.key === k && !r.deleted_at) DB.quiet(function () { DB.softDelete(Master.id(), 'Sessions', r.id, 'system'); }); });
+    } catch (e) { /* the cache copy is gone either way */ }
+  }
+  function cleanSessions() {
+    var now = Date.now();
+    Master.all('Sessions').forEach(function (r) {
+      if (r.deleted_at) return;
+      var exp = parseInt(r.expires_at, 10) || 0, seen = Date.parse(r.seen_at || r.made_at) || 0;
+      if (now > exp || now - seen > 200 * 864e5) DB.quiet(function () { DB.softDelete(Master.id(), 'Sessions', r.id, 'system'); });
+    });
+  }
 
   function logAttempt(username, user, ok, reason, ua) {
     try {
@@ -1296,7 +1328,9 @@ var Auth = (function () {
     for (var k in user) upd[k] = user[k];
     upd.last_login_at = at;
     var token = newToken();
-    putSession(token, { uid: user.id, v: user.session_version || '0', exp: nowMs + APP.SESSION_HOURS * 3600000, t: nowMs });
+    var sess = { uid: user.id, v: user.session_version || '0', exp: nowMs + APP.SESSION_HOURS * 3600000, t: nowMs };
+    putSession(token, sess);
+    storeSession(token, sess);
     return { token: token, user: publicUser(upd), companies: companiesFor(upd) };
   }
 
@@ -1420,12 +1454,15 @@ var Auth = (function () {
   function context(token) {
     if (!token || typeof token !== 'string' || token.length < 20) throw authError();
     var raw = CacheService.getScriptCache().get(sessKey(token));
-    if (!raw) throw authError();
-    var s = JSON.parse(raw);
+    var s = raw ? JSON.parse(raw) : findSession(token); // not in the cache any more: the stored login brings it back
+    if (!s) throw authError();
     if (Date.now() > s.exp) { logout(token); throw authError(); }
     var user = Master.get('Users', s.uid);
     if (!user || user.deleted_at || user.status === 'disabled' || String(user.session_version || '0') !== String(s.v)) { logout(token); throw authError(); }
-    if (Date.now() - (s.seen || 0) > 300000) { s.seen = Date.now(); putSession(token, s); } // sliding refresh
+    if (Date.now() - (s.seen || 0) > 300000) {
+      s.seen = Date.now(); putSession(token, s); // sliding refresh of the fast cache
+      if (s.row && Date.now() - (s.rowSeen || 0) > 3600000) { s.rowSeen = Date.now(); try { DB.quiet(function () { DB.update(Master.id(), 'Sessions', s.row, { seen_at: DB.now() }, 'system'); }); } catch (e) { /* fine */ } }
+    }
     var c = { token: token, user: user, username: user.username, isSuper: user.is_super === '1', mustChange: user.must_change === '1' };
     if (s.as) c.viewAs = { by: s.as, byName: s.asName || '' }; // v2.2: the owner is looking through this person's eyes (read-only)
     return c;
@@ -1440,7 +1477,7 @@ var Auth = (function () {
 
   function authError() { var e = new Error('Your session has ended. Please log in again.'); e.code = 'AUTH'; return e; }
 
-  function logout(token) { if (token) CacheService.getScriptCache().remove(sessKey(token)); }
+  function logout(token) { if (token) { CacheService.getScriptCache().remove(sessKey(token)); dropSession(token); } }
 
   function logoutAll(ctx) {
     var v = String((parseInt(ctx.user.session_version, 10) || 0) + 1);
@@ -1464,9 +1501,13 @@ var Auth = (function () {
     if (!safeEqual(hash, u.hash)) throw new Error('Your current password is not correct.');
     if (String(oldPw) === String(newPw)) throw new Error('Choose a new password that is different from the old one.');
     var row = setPassword(u.id, newPw, false, ctx.username);
-    // keep THIS session alive with the new session version
+    // keep THIS session alive with the new session version (the cache copy and the stored one)
     var raw = CacheService.getScriptCache().get(sessKey(ctx.token));
     if (raw) { var s = JSON.parse(raw); s.v = row.session_version; putSession(ctx.token, s); }
+    try {
+      var k = sessKey(ctx.token);
+      Master.all('Sessions').forEach(function (r) { if (r.key === k && !r.deleted_at) DB.quiet(function () { DB.update(Master.id(), 'Sessions', r.id, { session_version: String(row.session_version) }, 'system'); }); });
+    } catch (eS) { /* the cache copy carries it for now */ }
     Audit.master(ctx, 'password_change', 'Users', u.id, null, null, 'Changed own password');
     return { user: publicUser(row), companies: companiesFor(row) };
   }
@@ -2614,7 +2655,7 @@ var APP = {
   OTP_TRIES: 5,
   TRUST_DAYS: 30,
   TZ: 'Asia/Dhaka',
-  SESSION_HOURS: 8,
+  SESSION_HOURS: 24 * 365, // v2.5.1: you stay logged in until you log out (or change your password); nothing logs you out by itself
   PBKDF2_ITERATIONS: 10000,
   MAX_FAILED_LOGINS: 5,
   LOCK_MINUTES: 15,
@@ -2643,6 +2684,7 @@ var MASTER_SCHEMA = {
   /** v2: what everybody did and when (append-only), for the owner's Activity page and nightly digest. */
   ActivityLog: ['ts', 'user_id', 'username', 'workspace_id', 'company_id', 'kind', 'action', 'detail', 'minutes'],
   AIConnections: ['name', 'provider', 'base_url', 'model', 'effort', 'priority', 'enabled', 'key_hint', 'last_test_at', 'last_test_ok', 'last_error', 'note', 'auto_model', 'auto_at'],
+  Sessions: ['key', 'user_id', 'session_version', 'expires_at', 'made_at', 'seen_at'], // v2.5.1: logins survive the 6-hour server cache (hashed key only \u2014 never the token itself)
   LoginLog: ['ts', 'username', 'user_id', 'success', 'reason', 'user_agent'],
   AuditLog: ['ts', 'user_id', 'username', 'company_id', 'action', 'entity', 'entity_id', 'old_json', 'new_json', 'note', 'undone']
 };
@@ -22505,7 +22547,7 @@ var App = (function () {
   'use strict';
   var L = Ledger;
   var S = {
-    token: sessionStorage.getItem('el_token') || '',
+    token: sessionStorage.getItem('el_token') || localStorage.getItem('el_keep') || '', // v2.5.1: you stay logged in on this device until you log out yourself
     company: localStorage.getItem('el_company') || '',
     boot: null, cycleId: null, path: '/overview', views: {}, viewOrder: [], renderSeq: 0
   };
@@ -23804,7 +23846,7 @@ var App = (function () {
       try { if (S.boot && S.boot.user) localStorage.removeItem('el_vc:' + S.boot.user.id); } catch (e) { /* ignore */ }
       Store.clear();
     } else Store.off(); // kept encrypted: readable again only after the next login of the same person
-    S.token = ''; S.boot = null; cacheClear(); sessionStorage.removeItem('el_token'); sessionStorage.removeItem('el_cache');
+    S.token = ''; S.boot = null; cacheClear(); sessionStorage.removeItem('el_token'); sessionStorage.removeItem('el_cache'); try { localStorage.removeItem('el_keep'); } catch (e2) { /* private mode */ }
   }
   function logout() { rpc('auth.logout', {}, { quiet: true }).catch(function () {}).then(function () { endSession(true); showLogin('You are logged out.'); }); }
   function logoutAll() {
@@ -23814,13 +23856,9 @@ var App = (function () {
     });
   }
 
-  var idleTimer = null;
-  function resetIdle() {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (!S.token) return;
-    idleTimer = setTimeout(function () { if (S.token) { rpc('auth.logout', {}, { quiet: true }).catch(function () {}); endSession(); showLogin('You were logged out after 30 minutes without activity.'); } }, 30 * 60 * 1000);
-  }
-  ['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, resetIdle, { passive: true }); });
+  // v2.5.1: nothing logs you out by itself any more. You stay logged in until you press Log out
+  // (or change your password / press "Log out everywhere"). resetIdle stays as a name other code may call.
+  function resetIdle() { /* no automatic logout */ }
 
   function devKey(u) { return 'el_dev_' + String(u || '').toLowerCase(); }
   function showLogin(msg) {
@@ -23861,8 +23899,9 @@ var App = (function () {
     };
   }
 
-  function afterLogin(r) {
+  function afterLogin(r, o) {
     S.token = r.token; sessionStorage.setItem('el_token', r.token);
+    try { if (!o || o.keep !== false) localStorage.setItem('el_keep', r.token); } catch (eK) { /* private mode */ }
     resetIdle();
     if (r.user.must_change) return showForceChange();
     if (r.start) return applyStart(r.start);
@@ -24665,6 +24704,7 @@ var App = (function () {
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
     { v: '2.5.0', date: '2026-12-20', items: [
+      'You stay logged in: nothing logs you out by itself any more (the 30-minute and 8-hour log-outs are gone). Log out yourself, \u201CLog out everywhere\u201D, or a password change \u2014 only these end a login.',
       'Much faster: every page is kept on your own device (locked with your login), so pages open at once \u2014 even after closing the tab. Saving closes the form at once and the page updates itself. Logging out removes everything from the device.',
       'The whole app in Bangla: press \u09AC\u09BE\u0982\u09B2\u09BE at the top. Your own data (names, notes, numbers, documents) never changes.',
       'One Home: money in, money out, what is left and savings this month (with dates), who owes you (Remind / Paid), what needs you today, team today.',
@@ -25012,13 +25052,13 @@ var App = (function () {
 
     { id: 'faq', who: 'team', t: ['\u09AA\u09CD\u09B0\u09B6\u09CD\u09A8 \u0993 \u09B8\u09AE\u09B8\u09CD\u09AF\u09BE', 'Questions and problems'], b: [
       \`<details><summary>\u09B2\u0997\u0987\u09A8 \u0995\u09B0\u09A4\u09C7 \u0995\u09AF\u09BC\u09C7\u0995 \u09B8\u09C7\u0995\u09C7\u09A8\u09CD\u09A1 \u09B2\u09BE\u0997\u09C7 \u0995\u09C7\u09A8?</summary><p>\u09AA\u09BE\u09B8\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1 \u0996\u09C1\u09AC \u09B6\u0995\u09CD\u09A4\u09AD\u09BE\u09AC\u09C7 \u09AF\u09BE\u099A\u09BE\u0987 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC (\u09E7\u09E6,\u09E6\u09E6\u09E6 \u09AC\u09BE\u09B0 \u09B9\u09CD\u09AF\u09BE\u09B6), \u09AF\u09BE\u09A4\u09C7 \u0995\u09C7\u0989 \u099A\u09C1\u09B0\u09BF \u0995\u09B0\u09C7 \u09AD\u09BE\u0999\u09A4\u09C7 \u09A8\u09BE \u09AA\u09BE\u09B0\u09C7\u0964 \u098F\u0995\u09AC\u09BE\u09B0 \u09B2\u0997\u0987\u09A8 \u09EE \u0998\u09A3\u09CD\u099F\u09BE \u099A\u09B2\u09C7\u0964</p></details>
-       <details><summary>\u201CSession ended\u201D \u09A6\u09C7\u0996\u09BE\u099A\u09CD\u099B\u09C7</summary><p>\u09E9\u09E6 \u09AE\u09BF\u09A8\u09BF\u099F \u0995\u09BF\u099B\u09C1 \u09A8\u09BE \u0995\u09B0\u09B2\u09C7 \u09AC\u09BE \u09EE \u0998\u09A3\u09CD\u099F\u09BE \u09AA\u09B0 \u09A8\u09BF\u099C\u09C7 \u09B2\u0997\u0986\u0989\u099F \u09B9\u09AF\u09BC\u0964 \u0986\u09AC\u09BE\u09B0 \u09B2\u0997\u0987\u09A8 \u0995\u09B0\u09C1\u09A8\u0964</p></details>
+       <details><summary>\u201CSession ended\u201D \u09A6\u09C7\u0996\u09BE\u099A\u09CD\u099B\u09C7</summary><p>\u09E8.\u09EB \u09A5\u09C7\u0995\u09C7 \u09A8\u09BF\u099C\u09C7 \u09A8\u09BF\u099C\u09C7 \u09B2\u0997 \u0986\u0989\u099F \u09B9\u09AF\u09BC \u09A8\u09BE \u2014 \u09B2\u0997 \u0986\u0989\u099F \u09AC\u09BE\u099F\u09A8 \u099A\u09BE\u09AA\u09B2\u09C7, \u09AA\u09BE\u09B8\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1 \u09AC\u09A6\u09B2\u09BE\u09B2\u09C7 \u09AC\u09BE \u201C\u09B8\u09AC \u099C\u09BE\u09AF\u09BC\u0997\u09BE \u09A5\u09C7\u0995\u09C7 \u09B2\u0997 \u0986\u0989\u099F\u201D \u0995\u09B0\u09B2\u09C7 \u09A4\u09AC\u09C7\u0987 \u09B8\u09C7\u09B6\u09A8 \u09B6\u09C7\u09B7 \u09B9\u09AF\u09BC\u0964 \u09AA\u09C1\u09B0\u09CB\u09A8\u09CB \u09B8\u0982\u09B8\u09CD\u0995\u09B0\u09A3\u09C7 \u09AC\u09BE \u09EE \u0998\u09A3\u09CD\u099F\u09BE \u09AA\u09B0 \u09A8\u09BF\u099C\u09C7 \u09B2\u0997\u0986\u0989\u099F \u09B9\u09AF\u09BC\u0964 \u0986\u09AC\u09BE\u09B0 \u09B2\u0997\u0987\u09A8 \u0995\u09B0\u09C1\u09A8\u0964</p></details>
        <details><summary>\u09B2\u0997\u0987\u09A8 \u0995\u09CB\u09A1 \u0986\u09B8\u099B\u09C7 \u09A8\u09BE</summary><p>\u09B8\u09CD\u09AA\u09CD\u09AF\u09BE\u09AE \u09AB\u09CB\u09B2\u09CD\u09A1\u09BE\u09B0 \u09A6\u09C7\u0996\u09C1\u09A8\u0964 <span class="kbd">Send a new code</span> \u099A\u09BE\u09AA\u09C1\u09A8\u0964 \u0987\u09AE\u09C7\u0987\u09B2 \u09AD\u09C1\u09B2 \u09B9\u09B2\u09C7 \u0985\u09CD\u09AF\u09BE\u09A1\u09AE\u09BF\u09A8\u0995\u09C7 \u09AC\u09B2\u09C1\u09A8 Users-\u098F \u09A0\u09BF\u0995 \u0995\u09B0\u09A4\u09C7\u0964</p></details>
        <details><summary>\u201CThis cycle is closed\u201D</summary><p>Manager \u09AC\u09BE Admin Settlement \u09A5\u09C7\u0995\u09C7 Reopen \u0995\u09B0\u09A4\u09C7 \u09AA\u09BE\u09B0\u09C7 (\u0995\u09BE\u09B0\u09A3 \u09B2\u09BF\u0996\u09C7)\u0964</p></details>
        <details><summary>\u098F\u0995\u099F\u09BE \u09B8\u0982\u0996\u09CD\u09AF\u09BE \u09AD\u09C1\u09B2 \u09AE\u09A8\u09C7 \u09B9\u099A\u09CD\u099B\u09C7</summary><p><span class="kbd">Audit log</span>-\u098F \u09AA\u09CD\u09B0\u09A4\u09BF\u099F\u09BE \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8: \u0995\u09C7, \u0995\u0996\u09A8, \u0986\u0997\u09C7 \u0995\u09C0 \u099B\u09BF\u09B2, \u09AA\u09B0\u09C7 \u0995\u09C0\u0964</p></details>
        <details><summary>GitHub \u09AA\u09BE\u09AC\u09B2\u09BF\u0995 \u0995\u09B0\u09AC?</summary><p>\u09A6\u09B0\u0995\u09BE\u09B0 \u09A8\u09C7\u0987\u0964 \u0985\u09CD\u09AF\u09BE\u09AA \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF GitHub \u09B2\u09BE\u0997\u09C7 \u09A8\u09BE \u2014 \u0985\u09CD\u09AF\u09BE\u09AA\u09C7\u09B0 \u09B2\u09BF\u0982\u0995 \u0986\u09B0 \u09B2\u0997\u0987\u09A8\u0987 \u09AF\u09A5\u09C7\u09B7\u09CD\u099F\u0964 Private \u09B0\u09BE\u0996\u09B2\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09B8\u09BF\u09B8\u09CD\u099F\u09C7\u09AE \u0995\u09C7\u0989 \u0995\u09AA\u09BF \u0995\u09B0\u09A4\u09C7 \u09AA\u09BE\u09B0\u09AC\u09C7 \u09A8\u09BE\u0964 (\u0995\u09CB\u09A1\u09C7 \u0995\u09CB\u09A8\u09CB \u09AA\u09BE\u09B8\u0993\u09AF\u09BC\u09BE\u09B0\u09CD\u09A1 \u09AC\u09BE \u09A1\u09BE\u099F\u09BE \u09A8\u09C7\u0987, \u09A4\u09BE\u0987 \u09AA\u09BE\u09AC\u09B2\u09BF\u0995 \u0995\u09B0\u09B2\u09C7\u0993 \u09A1\u09BE\u099F\u09BE \u099D\u09C1\u0981\u0995\u09BF\u09A4\u09C7 \u09AA\u09A1\u09BC\u09AC\u09C7 \u09A8\u09BE\u0964)</p></details>\`,
       \`<details><summary>Why does login take a few seconds?</summary><p>Passwords are checked with strong hashing (10,000 rounds) so a stolen copy can't be cracked. One login lasts 8 hours.</p></details>
-       <details><summary>\u201CSession ended\u201D</summary><p>After 30 minutes without activity, or after 8 hours, you are logged out. Log in again.</p></details>
+       <details><summary>\u201CSession ended\u201D</summary><p>Since 2.5 nothing logs you out by itself: you stay logged in until you press Log out, change your password, or press \u201CLog out everywhere\u201D. If you still see this, log in once more.</p></details>
        <details><summary>The login code does not arrive</summary><p>Check the spam folder. Press <span class="kbd">Send a new code</span>. If the email is wrong, ask the admin to fix it in Users.</p></details>
        <details><summary>\u201CThis cycle is closed\u201D</summary><p>A manager or admin can Reopen it from Settlement (with a reason).</p></details>
        <details><summary>A number looks wrong</summary><p><span class="kbd">Audit log</span> shows every change: who, when, before and after.</p></details>
@@ -26728,7 +26768,7 @@ var App = (function () {
       A.rpc('auth.viewAs', { user_id: u.id }).then(function (r) {
         try { sessionStorage.setItem(OWNER_KEY, S.token); } catch (e) { /* private mode */ }
         A.clearCache();
-        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) });
+        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) }, { keep: false }); // a look through someone's eyes is never kept on the device
       }).catch(A.fail);
     });
   };
@@ -43022,7 +43062,7 @@ var App = (function () {
   'use strict';
   var L = Ledger;
   var S = {
-    token: sessionStorage.getItem('el_token') || '',
+    token: sessionStorage.getItem('el_token') || localStorage.getItem('el_keep') || '', // v2.5.1: you stay logged in on this device until you log out yourself
     company: localStorage.getItem('el_company') || '',
     boot: null, cycleId: null, path: '/overview', views: {}, viewOrder: [], renderSeq: 0
   };
@@ -44321,7 +44361,7 @@ var App = (function () {
       try { if (S.boot && S.boot.user) localStorage.removeItem('el_vc:' + S.boot.user.id); } catch (e) { /* ignore */ }
       Store.clear();
     } else Store.off(); // kept encrypted: readable again only after the next login of the same person
-    S.token = ''; S.boot = null; cacheClear(); sessionStorage.removeItem('el_token'); sessionStorage.removeItem('el_cache');
+    S.token = ''; S.boot = null; cacheClear(); sessionStorage.removeItem('el_token'); sessionStorage.removeItem('el_cache'); try { localStorage.removeItem('el_keep'); } catch (e2) { /* private mode */ }
   }
   function logout() { rpc('auth.logout', {}, { quiet: true }).catch(function () {}).then(function () { endSession(true); showLogin('You are logged out.'); }); }
   function logoutAll() {
@@ -44331,13 +44371,9 @@ var App = (function () {
     });
   }
 
-  var idleTimer = null;
-  function resetIdle() {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (!S.token) return;
-    idleTimer = setTimeout(function () { if (S.token) { rpc('auth.logout', {}, { quiet: true }).catch(function () {}); endSession(); showLogin('You were logged out after 30 minutes without activity.'); } }, 30 * 60 * 1000);
-  }
-  ['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, resetIdle, { passive: true }); });
+  // v2.5.1: nothing logs you out by itself any more. You stay logged in until you press Log out
+  // (or change your password / press "Log out everywhere"). resetIdle stays as a name other code may call.
+  function resetIdle() { /* no automatic logout */ }
 
   function devKey(u) { return 'el_dev_' + String(u || '').toLowerCase(); }
   function showLogin(msg) {
@@ -44378,8 +44414,9 @@ var App = (function () {
     };
   }
 
-  function afterLogin(r) {
+  function afterLogin(r, o) {
     S.token = r.token; sessionStorage.setItem('el_token', r.token);
+    try { if (!o || o.keep !== false) localStorage.setItem('el_keep', r.token); } catch (eK) { /* private mode */ }
     resetIdle();
     if (r.user.must_change) return showForceChange();
     if (r.start) return applyStart(r.start);
@@ -47340,6 +47377,7 @@ App.VIEW_CALLS = {
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
     { v: '2.5.0', date: '2026-12-20', items: [
+      'You stay logged in: nothing logs you out by itself any more (the 30-minute and 8-hour log-outs are gone). Log out yourself, “Log out everywhere”, or a password change — only these end a login.',
       'Much faster: every page is kept on your own device (locked with your login), so pages open at once — even after closing the tab. Saving closes the form at once and the page updates itself. Logging out removes everything from the device.',
       'The whole app in Bangla: press বাংলা at the top. Your own data (names, notes, numbers, documents) never changes.',
       'One Home: money in, money out, what is left and savings this month (with dates), who owes you (Remind / Paid), what needs you today, team today.',
@@ -47687,13 +47725,13 @@ App.VIEW_CALLS = {
 
     { id: 'faq', who: 'team', t: ['প্রশ্ন ও সমস্যা', 'Questions and problems'], b: [
       `<details><summary>লগইন করতে কয়েক সেকেন্ড লাগে কেন?</summary><p>পাসওয়ার্ড খুব শক্তভাবে যাচাই করা হয় (১০,০০০ বার হ্যাশ), যাতে কেউ চুরি করে ভাঙতে না পারে। একবার লগইন ৮ ঘণ্টা চলে।</p></details>
-       <details><summary>“Session ended” দেখাচ্ছে</summary><p>৩০ মিনিট কিছু না করলে বা ৮ ঘণ্টা পর নিজে লগআউট হয়। আবার লগইন করুন।</p></details>
+       <details><summary>“Session ended” দেখাচ্ছে</summary><p>২.৫ থেকে নিজে নিজে লগ আউট হয় না — লগ আউট বাটন চাপলে, পাসওয়ার্ড বদলালে বা “সব জায়গা থেকে লগ আউট” করলে তবেই সেশন শেষ হয়। পুরোনো সংস্করণে বা ৮ ঘণ্টা পর নিজে লগআউট হয়। আবার লগইন করুন।</p></details>
        <details><summary>লগইন কোড আসছে না</summary><p>স্প্যাম ফোল্ডার দেখুন। <span class="kbd">Send a new code</span> চাপুন। ইমেইল ভুল হলে অ্যাডমিনকে বলুন Users-এ ঠিক করতে।</p></details>
        <details><summary>“This cycle is closed”</summary><p>Manager বা Admin Settlement থেকে Reopen করতে পারে (কারণ লিখে)।</p></details>
        <details><summary>একটা সংখ্যা ভুল মনে হচ্ছে</summary><p><span class="kbd">Audit log</span>-এ প্রতিটা পরিবর্তন: কে, কখন, আগে কী ছিল, পরে কী।</p></details>
        <details><summary>GitHub পাবলিক করব?</summary><p>দরকার নেই। অ্যাপ ব্যবহারের জন্য GitHub লাগে না — অ্যাপের লিংক আর লগইনই যথেষ্ট। Private রাখলে আপনার সিস্টেম কেউ কপি করতে পারবে না। (কোডে কোনো পাসওয়ার্ড বা ডাটা নেই, তাই পাবলিক করলেও ডাটা ঝুঁকিতে পড়বে না।)</p></details>`,
       `<details><summary>Why does login take a few seconds?</summary><p>Passwords are checked with strong hashing (10,000 rounds) so a stolen copy can't be cracked. One login lasts 8 hours.</p></details>
-       <details><summary>“Session ended”</summary><p>After 30 minutes without activity, or after 8 hours, you are logged out. Log in again.</p></details>
+       <details><summary>“Session ended”</summary><p>Since 2.5 nothing logs you out by itself: you stay logged in until you press Log out, change your password, or press “Log out everywhere”. If you still see this, log in once more.</p></details>
        <details><summary>The login code does not arrive</summary><p>Check the spam folder. Press <span class="kbd">Send a new code</span>. If the email is wrong, ask the admin to fix it in Users.</p></details>
        <details><summary>“This cycle is closed”</summary><p>A manager or admin can Reopen it from Settlement (with a reason).</p></details>
        <details><summary>A number looks wrong</summary><p><span class="kbd">Audit log</span> shows every change: who, when, before and after.</p></details>
@@ -52504,7 +52542,7 @@ var DocHtml = (function () {
       A.rpc('auth.viewAs', { user_id: u.id }).then(function (r) {
         try { sessionStorage.setItem(OWNER_KEY, S.token); } catch (e) { /* private mode */ }
         A.clearCache();
-        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) });
+        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) }, { keep: false }); // a look through someone's eyes is never kept on the device
       }).catch(A.fail);
     });
   };

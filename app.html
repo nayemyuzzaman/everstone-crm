@@ -1373,7 +1373,7 @@ var App = (function () {
   'use strict';
   var L = Ledger;
   var S = {
-    token: sessionStorage.getItem('el_token') || '',
+    token: sessionStorage.getItem('el_token') || localStorage.getItem('el_keep') || '', // v2.5.1: you stay logged in on this device until you log out yourself
     company: localStorage.getItem('el_company') || '',
     boot: null, cycleId: null, path: '/overview', views: {}, viewOrder: [], renderSeq: 0
   };
@@ -2672,7 +2672,7 @@ var App = (function () {
       try { if (S.boot && S.boot.user) localStorage.removeItem('el_vc:' + S.boot.user.id); } catch (e) { /* ignore */ }
       Store.clear();
     } else Store.off(); // kept encrypted: readable again only after the next login of the same person
-    S.token = ''; S.boot = null; cacheClear(); sessionStorage.removeItem('el_token'); sessionStorage.removeItem('el_cache');
+    S.token = ''; S.boot = null; cacheClear(); sessionStorage.removeItem('el_token'); sessionStorage.removeItem('el_cache'); try { localStorage.removeItem('el_keep'); } catch (e2) { /* private mode */ }
   }
   function logout() { rpc('auth.logout', {}, { quiet: true }).catch(function () {}).then(function () { endSession(true); showLogin('You are logged out.'); }); }
   function logoutAll() {
@@ -2682,13 +2682,9 @@ var App = (function () {
     });
   }
 
-  var idleTimer = null;
-  function resetIdle() {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (!S.token) return;
-    idleTimer = setTimeout(function () { if (S.token) { rpc('auth.logout', {}, { quiet: true }).catch(function () {}); endSession(); showLogin('You were logged out after 30 minutes without activity.'); } }, 30 * 60 * 1000);
-  }
-  ['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, resetIdle, { passive: true }); });
+  // v2.5.1: nothing logs you out by itself any more. You stay logged in until you press Log out
+  // (or change your password / press "Log out everywhere"). resetIdle stays as a name other code may call.
+  function resetIdle() { /* no automatic logout */ }
 
   function devKey(u) { return 'el_dev_' + String(u || '').toLowerCase(); }
   function showLogin(msg) {
@@ -2729,8 +2725,9 @@ var App = (function () {
     };
   }
 
-  function afterLogin(r) {
+  function afterLogin(r, o) {
     S.token = r.token; sessionStorage.setItem('el_token', r.token);
+    try { if (!o || o.keep !== false) localStorage.setItem('el_keep', r.token); } catch (eK) { /* private mode */ }
     resetIdle();
     if (r.user.must_change) return showForceChange();
     if (r.start) return applyStart(r.start);
@@ -5691,6 +5688,7 @@ App.VIEW_CALLS = {
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
     { v: '2.5.0', date: '2026-12-20', items: [
+      'You stay logged in: nothing logs you out by itself any more (the 30-minute and 8-hour log-outs are gone). Log out yourself, “Log out everywhere”, or a password change — only these end a login.',
       'Much faster: every page is kept on your own device (locked with your login), so pages open at once — even after closing the tab. Saving closes the form at once and the page updates itself. Logging out removes everything from the device.',
       'The whole app in Bangla: press বাংলা at the top. Your own data (names, notes, numbers, documents) never changes.',
       'One Home: money in, money out, what is left and savings this month (with dates), who owes you (Remind / Paid), what needs you today, team today.',
@@ -6038,13 +6036,13 @@ App.VIEW_CALLS = {
 
     { id: 'faq', who: 'team', t: ['প্রশ্ন ও সমস্যা', 'Questions and problems'], b: [
       `<details><summary>লগইন করতে কয়েক সেকেন্ড লাগে কেন?</summary><p>পাসওয়ার্ড খুব শক্তভাবে যাচাই করা হয় (১০,০০০ বার হ্যাশ), যাতে কেউ চুরি করে ভাঙতে না পারে। একবার লগইন ৮ ঘণ্টা চলে।</p></details>
-       <details><summary>“Session ended” দেখাচ্ছে</summary><p>৩০ মিনিট কিছু না করলে বা ৮ ঘণ্টা পর নিজে লগআউট হয়। আবার লগইন করুন।</p></details>
+       <details><summary>“Session ended” দেখাচ্ছে</summary><p>২.৫ থেকে নিজে নিজে লগ আউট হয় না — লগ আউট বাটন চাপলে, পাসওয়ার্ড বদলালে বা “সব জায়গা থেকে লগ আউট” করলে তবেই সেশন শেষ হয়। পুরোনো সংস্করণে বা ৮ ঘণ্টা পর নিজে লগআউট হয়। আবার লগইন করুন।</p></details>
        <details><summary>লগইন কোড আসছে না</summary><p>স্প্যাম ফোল্ডার দেখুন। <span class="kbd">Send a new code</span> চাপুন। ইমেইল ভুল হলে অ্যাডমিনকে বলুন Users-এ ঠিক করতে।</p></details>
        <details><summary>“This cycle is closed”</summary><p>Manager বা Admin Settlement থেকে Reopen করতে পারে (কারণ লিখে)।</p></details>
        <details><summary>একটা সংখ্যা ভুল মনে হচ্ছে</summary><p><span class="kbd">Audit log</span>-এ প্রতিটা পরিবর্তন: কে, কখন, আগে কী ছিল, পরে কী।</p></details>
        <details><summary>GitHub পাবলিক করব?</summary><p>দরকার নেই। অ্যাপ ব্যবহারের জন্য GitHub লাগে না — অ্যাপের লিংক আর লগইনই যথেষ্ট। Private রাখলে আপনার সিস্টেম কেউ কপি করতে পারবে না। (কোডে কোনো পাসওয়ার্ড বা ডাটা নেই, তাই পাবলিক করলেও ডাটা ঝুঁকিতে পড়বে না।)</p></details>`,
       `<details><summary>Why does login take a few seconds?</summary><p>Passwords are checked with strong hashing (10,000 rounds) so a stolen copy can't be cracked. One login lasts 8 hours.</p></details>
-       <details><summary>“Session ended”</summary><p>After 30 minutes without activity, or after 8 hours, you are logged out. Log in again.</p></details>
+       <details><summary>“Session ended”</summary><p>Since 2.5 nothing logs you out by itself: you stay logged in until you press Log out, change your password, or press “Log out everywhere”. If you still see this, log in once more.</p></details>
        <details><summary>The login code does not arrive</summary><p>Check the spam folder. Press <span class="kbd">Send a new code</span>. If the email is wrong, ask the admin to fix it in Users.</p></details>
        <details><summary>“This cycle is closed”</summary><p>A manager or admin can Reopen it from Settlement (with a reason).</p></details>
        <details><summary>A number looks wrong</summary><p><span class="kbd">Audit log</span> shows every change: who, when, before and after.</p></details>
@@ -10855,7 +10853,7 @@ var DocHtml = (function () {
       A.rpc('auth.viewAs', { user_id: u.id }).then(function (r) {
         try { sessionStorage.setItem(OWNER_KEY, S.token); } catch (e) { /* private mode */ }
         A.clearCache();
-        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) });
+        A.afterLogin({ token: r.token, user: Object.assign({}, r.user || {}, { must_change: false }) }, { keep: false }); // a look through someone's eyes is never kept on the device
       }).catch(A.fail);
     });
   };
