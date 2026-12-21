@@ -436,7 +436,20 @@ input, select, textarea { border-radius: 10px !important; }
 :root[data-theme="dark"] .topnav > .tn.active > button { background: var(--surface-3); color: var(--ink); }
 .topnav .caret { opacity: .6; font-size: 12px; }
 .mega { position: absolute; top: calc(100% + 6px); left: 0; z-index: 80; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-lg); padding: 10px; display: none; min-width: 300px; }
-.tn.open .mega { display: grid; grid-auto-flow: column; grid-template-rows: auto; gap: 4px 10px; }
+.tn.open .mega { display: block; }
+/* v2.5.1: all pages of a menu at once, in columns; scrolls inside itself when the window is short */
+.mega { max-height: calc(100vh - 90px); overflow-y: auto; overscroll-behavior: contain; width: max-content; max-width: calc(100vw - 24px); }
+.mega-cols { display: flex; align-items: flex-start; gap: 6px 14px; }
+.mega .more-col { border-left: 1px solid var(--line); padding-left: 12px; }
+.mega .more-col .gh { padding-top: 4px; }
+.mega .main-col { width: 290px; }
+.mega .more-items { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--mr, 1), auto); grid-template-columns: repeat(var(--mc, 1), 270px); gap: 0 8px; }
+.mega .more-items a { padding: 6px 10px; }
+.mega .more-items a .mi { width: 28px; height: 28px; flex-basis: 28px; }
+.mega-foot { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; position: sticky; bottom: -10px; background: var(--surface); }
+.mega-more .when-folded { display: none; }
+.folded .mega-more .when-open { display: none; } .folded .mega-more .when-folded { display: inline; }
+.mega.folded .more-col { display: none; }
 .mega .col { min-width: 250px; }
 .mega .gh { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); padding: 8px 10px 4px; }
 .mega a { display: flex; gap: 10px; padding: 8px 10px; border-radius: 12px; text-decoration: none; color: var(--ink); align-items: flex-start; }
@@ -603,13 +616,10 @@ input, select, textarea { border-radius: 10px !important; }
 .nav a .nl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .nav a .new, .mega .new { font-size: 12px; line-height: 16px; background: var(--gold); color: var(--navy); border-radius: 999px; padding: 0 6px; margin-left: 6px; font-weight: 700; flex: 0 0 auto; }
 /* dropdowns: everyday pages, then "More ▸" */
-.mega .more-items { display: none; border-top: 1px dashed var(--line-2); margin-top: 4px; padding-top: 4px; }
-.mega.show-more .more-items { display: block; }
 .mega-more { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; background: none; padding: 9px 10px; border-radius: 12px; font: inherit; font-size: 13.5px; font-weight: 700; color: var(--teal, #18a189); cursor: pointer; text-align: left; }
 .mega-more:hover { background: var(--surface-3); }
 .mega-more .n { font-size: 12px; background: var(--surface-3); color: var(--slate); border-radius: 99px; padding: 0 7px; font-weight: 700; }
 .mega-more .caret { margin-left: auto; transition: transform .15s; }
-.mega.show-more .mega-more .caret { transform: rotate(90deg); }
 .topnav > .tn.tn-link { display: inline-flex; align-items: center; }
 .topnav > .tn.tn-link > a.tn-home { padding-right: 4px; }
 .topnav > .tn.tn-link > button.tn-caret { padding: 8px 6px; }
@@ -627,7 +637,7 @@ input, select, textarea { border-radius: 10px !important; }
 .menu.sheet { position: fixed; left: 12px; right: 12px; bottom: 76px; top: auto; min-width: 0; max-height: 70vh; overflow: auto; z-index: 1200; border-radius: 18px; padding: 8px; box-shadow: 0 -8px 30px rgba(0,0,0,.25); }
 .menu.sheet a, .menu.sheet button { min-height: 48px; font-size: 15px; }
 .msheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1200; background: var(--surface); border-radius: 20px 20px 0 0; box-shadow: 0 -10px 30px rgba(0,0,0,.25); max-height: 82vh; overflow: auto; padding: 6px 10px calc(14px + env(safe-area-inset-bottom)); }
-.msheet .msh-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 8px 4px; position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.msheet .msh-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 8px 4px; margin-top: -6px; position: sticky; top: -6px; background: var(--surface); z-index: 1; }
 .msheet .msh-head b { font-size: 18px; }
 .msheet .col { min-width: 0; }
 .msheet a { display: flex; gap: 12px; padding: 10px 8px; border-radius: 12px; text-decoration: none; color: var(--ink); align-items: center; min-height: 52px; }
@@ -636,8 +646,11 @@ input, select, textarea { border-radius: 10px !important; }
 .msheet a b { display: block; font-size: 15px; font-weight: 600; }
 .msheet a small { display: block; color: var(--slate); font-size: 12.5px; line-height: 1.35; }
 .msheet a .pin { display: none; }
-.msheet .more-items { display: none; } .msheet .show-more .more-items, .msheet.show-more .more-items { display: block; }
+.msheet .mega-cols { display: block; } .msheet .more-col { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
+.msheet .more-col .gh { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); padding: 8px 8px 4px; }
+.msheet .more-items { display: block; } .msheet.folded .more-col { display: none; }
 .msheet .mega-more { min-height: 46px; }
+.msheet .mega-foot { bottom: calc(-14px - env(safe-area-inset-bottom)); padding-bottom: 6px; }
 /* "Ask AI": a labelled button in the top bar on a computer; on a phone a round button that tucks away from content */
 .topbar .ask-ai .ask-l { display: none; }
 @media (min-width: 1101px) {
@@ -5688,6 +5701,7 @@ App.VIEW_CALLS = {
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
     { v: '2.5.0', date: '2026-12-20', items: [
+      'Menus show every page at once — everyday pages on the left, the rest (“More pages”) beside them; a long menu scrolls inside itself. “Fold the extra pages” hides the rest with one click, and the menu remembers your choice.',
       'You stay logged in: nothing logs you out by itself any more (the 30-minute and 8-hour log-outs are gone). Log out yourself, “Log out everywhere”, or a password change — only these end a login.',
       'Much faster: every page is kept on your own device (locked with your login), so pages open at once — even after closing the tab. Saving closes the form at once and the page updates itself. Logging out removes everything from the device.',
       'The whole app in Bangla: press বাংলা at the top. Your own data (names, notes, numbers, documents) never changes.',
@@ -6233,7 +6247,7 @@ App.VIEW_CALLS = {
     'Backups & data': 'ব্যাকআপ ও ডাটা', 'See, delete or bring back any record; backups; import': 'যেকোনো রেকর্ড দেখুন, মুছুন বা ফেরত আনুন; ব্যাকআপ; ইমপোর্ট', 'How everything works': 'সবকিছু কীভাবে কাজ করে',
     'Who sees what': 'কে কী দেখবে', 'Features for each role and person, view as, hand over ownership': 'প্রতিটি রোল ও মানুষের ফিচার, অন্যের চোখে দেখা, মালিকানা হস্তান্তর', 'Google': 'Google', 'Online payments': 'অনলাইন পেমেন্ট',
     'AI connections': 'AI কানেকশন', 'API keys & services': 'API কী ও সার্ভিস', 'Agencies (platform)': 'এজেন্সি (প্ল্যাটফর্ম)', 'Changes in each version': 'প্রতি ভার্সনের পরিবর্তন',
-    'How this works': 'কীভাবে কাজ করে', 'Money in': 'টাকা এল', 'Money out': 'টাকা গেল', 'Left': 'থাকল', 'This month': 'এই মাস', 'Who owes me': 'কে টাকা বাকি রেখেছে', 'See all months': 'সব মাস দেখুন', 'Remind': 'মনে করান', 'Paid': 'পেয়েছি', 'Needs me today': 'আজ আমার কাজ', 'Team today': 'আজ টিম', 'Finish setting up': 'সেট-আপ শেষ করুন', 'Charts and more details': 'চার্ট ও আরও বিস্তারিত', 'Payment': 'পেমেন্ট', 'Expense': 'খরচ', 'Invoice': 'ইনভয়েস', 'Task': 'টাস্ক', 'Ask AI': 'AI-কে জিজ্ঞেস করুন', 'Ask': 'জিজ্ঞেস', 'Recent pages': 'সাম্প্রতিক পেজ', 'Back': 'পেছনে'
+    'How this works': 'কীভাবে কাজ করে', 'Money in': 'টাকা এল', 'Money out': 'টাকা গেল', 'Left': 'থাকল', 'This month': 'এই মাস', 'Who owes me': 'কে টাকা বাকি রেখেছে', 'See all months': 'সব মাস দেখুন', 'Remind': 'মনে করান', 'Paid': 'পেয়েছি', 'Needs me today': 'আজ আমার কাজ', 'Team today': 'আজ টিম', 'Finish setting up': 'সেট-আপ শেষ করুন', 'Charts and more details': 'চার্ট ও আরও বিস্তারিত', 'Payment': 'পেমেন্ট', 'Expense': 'খরচ', 'Invoice': 'ইনভয়েস', 'Task': 'টাস্ক', 'Ask AI': 'AI-কে জিজ্ঞেস করুন', 'Ask': 'জিজ্ঞেস', 'Recent pages': 'সাম্প্রতিক পেজ', 'Back': 'পেছনে', 'More pages': 'আরও পেজ', 'Fold the extra pages': 'বাড়তি পেজগুলো ভাঁজ করুন', 'Show all pages': 'সব পেজ দেখান'
   };
   /**
    * v2.5 — the ONE way to ask "is the app in Bangla?": A.uiLang() → 'bn' | 'en'. The Bangla layer (app_v2_bn.html)
@@ -6431,7 +6445,13 @@ App.VIEW_CALLS = {
       if (w === 'inv' && F.invoice) F.invoice({ kind: 'invoice' }); if (w === 'pay' && F.payment) F.payment(); if (w === 'task' && F.task) F.task({}); if (w === 'exp' && F.expense) F.expense();
     }
     var mm = e.target.closest('[data-more-toggle]');
-    if (mm) { e.preventDefault(); e.stopPropagation(); var box = mm.closest('.mega, .nav-group, .msheet'); if (box) box.classList.toggle('show-more'); mm.setAttribute('aria-expanded', box && box.classList.contains('show-more') ? 'true' : 'false'); }
+    if (mm) {
+      e.preventDefault(); e.stopPropagation();
+      var fold = !menuFolded(); setPref('menuFold', fold ? 'fold' : 'open');
+      $$('.mega, .msheet').forEach(function (x) { x.classList.toggle('folded', fold); });
+      $$('[data-more-toggle]').forEach(function (b2) { b2.setAttribute('aria-expanded', fold ? 'false' : 'true'); });
+      var openMega = mm.closest('.mega'); if (openMega) { var tnx = openMega.closest('.tn'); if (tnx) tnx.classList.add('open', 'stay'); fitMega(openMega); mm.focus(); }
+    }
   });
 
   /** The side menu (layout "side" and phones): grouped by the same menus. */
@@ -6465,14 +6485,24 @@ App.VIEW_CALLS = {
     return '<a href="#" role="menuitem" data-go="/' + it[0] + '" data-nav="' + it[0] + '"><span class="mi">' + A.icon(it[3], 17) + '</span><span class="grow"><b>' + A.esc(t(it[1])) + (isNew(it[0]) ? '<span class="new">NEW</span>' : '') + '</b><small>' + A.esc(t(it[2])) + '</small></span>' +
       '<span class="pin' + (on ? ' on' : '') + '" data-pin="' + it[0] + '" role="button" title="' + (on ? 'Unpin from the left bar' : 'Pin to the left bar') + '">' + (on ? '★' : '☆') + '</span></a>';
   }
-  /** The dropdown of one menu: everyday pages, then "More ▸" (opens the rest in the same dropdown). */
+  /**
+   * v2.5.1 mega menu: every page of the menu is shown at once — everyday pages in the first column, the other pages
+   * ("More pages") in one or two columns beside it. Too tall for the window? The menu scrolls inside itself.
+   * The owner can fold the extra pages away with one click (remembered on this device: pref menuFold).
+   */
+  function menuFolded() { return prefs().menuFold === 'fold'; }
   function megaHtml(gs) {
     var main = gs.filter(function (g) { return !g.more; }), more = gs.filter(function (g) { return g.more; });
     var moreItems = []; more.forEach(function (g) { moreItems = moreItems.concat(g.items); });
-    var h = '<div class="col">' + main.map(function (g) { return g.items.map(megaItem).join(''); }).join('');
-    if (moreItems.length && main.length) h += '<button type="button" class="mega-more" data-more-toggle aria-expanded="false">' + A.esc(t('More')) + ' <span class="n">' + moreItems.length + '</span><span class="caret">▸</span></button><div class="more-items">' + moreItems.map(megaItem).join('') + '</div>';
-    else h += moreItems.map(megaItem).join('');
-    return h + '</div>';
+    var mainItems = []; main.forEach(function (g) { mainItems = mainItems.concat(g.items); });
+    if (!mainItems.length || moreItems.length <= 2) { mainItems = mainItems.concat(moreItems); moreItems = []; }
+    var mc = moreItems.length > 7 ? 2 : 1;
+    var h = '<div class="mega-cols"><div class="col main-col">' + mainItems.map(megaItem).join('') + '</div>';
+    if (moreItems.length) h += '<div class="col more-col"><div class="gh">' + A.esc(t('More pages')) + '</div><div class="more-items" style="--mc:' + mc + ';--mr:' + Math.ceil(moreItems.length / mc) + '">' + moreItems.map(megaItem).join('') + '</div></div>';
+    h += '</div>';
+    if (moreItems.length) h += '<div class="mega-foot"><button type="button" class="mega-more" data-more-toggle aria-expanded="' + (menuFolded() ? 'false' : 'true') + '">' +
+      '<span class="when-open">' + A.esc(t('Fold the extra pages')) + ' ▴</span><span class="when-folded">' + A.esc(t('Show all pages')) + ' <span class="n">+' + moreItems.length + '</span> ▾</span></button></div>';
+    return h;
   }
   A.megaHtml = function (key) { var m = MENUS.filter(function (x) { return x.key === key; })[0]; var gs = m ? visibleGroups(m) : []; return gs.length ? megaHtml(gs) : ''; };
   A.menuHas = function (key) { var m = MENUS.filter(function (x) { return x.key === key; })[0]; return !!(m && visibleGroups(m).length); };
@@ -6483,7 +6513,7 @@ App.VIEW_CALLS = {
     var m = MENUS.filter(function (x) { return x.key === key; })[0]; if (!m) return;
     var body = A.megaHtml(key); if (!body) return;
     var scrim = el('<div class="menu-scrim msheet-scrim"></div>');
-    var box = el('<div class="msheet" role="dialog" aria-label="' + A.esc(t(menuLabel(m))) + '" data-key="' + A.esc(key) + '"><div class="msh-head"><b>' + A.esc(t(menuLabel(m))) + '</b><button type="button" class="btn ghost icon" data-msh-x aria-label="Close">' + A.icon('x') + '</button></div><div class="msh-body">' + body + '</div></div>');
+    var box = el('<div class="msheet' + (menuFolded() ? ' folded' : '') + '" role="dialog" aria-label="' + A.esc(t(menuLabel(m))) + '" data-key="' + A.esc(key) + '"><div class="msh-head"><b>' + A.esc(t(menuLabel(m))) + '</b><button type="button" class="btn ghost icon" data-msh-x aria-label="Close">' + A.icon('x') + '</button></div><div class="msh-body">' + body + '</div></div>');
     scrim.onclick = closeSheet;
     box.addEventListener('click', function (e) { if (e.target.closest('[data-msh-x]') || e.target.closest('[data-go]')) setTimeout(closeSheet, 0); });
     document.body.appendChild(scrim); document.body.appendChild(box);
@@ -6492,6 +6522,18 @@ App.VIEW_CALLS = {
   function closeSheet() { $$('.msheet, .msheet-scrim').forEach(function (x) { x.remove(); }); }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeSheet(); $$('.menu.sheet').forEach(function (x) { x.remove(); }); } });
 
+  /** Keep an open dropdown inside the window: shift it left when it would pass the right edge; it scrolls when too tall. */
+  function fitMega(mg) {
+    if (!mg) return;
+    mg.style.left = ''; mg.style.maxHeight = '';
+    var r = mg.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    var z0 = mg.offsetWidth ? (r.width / mg.offsetWidth) || 1 : 1;
+    if (r.right > vw - 12) mg.style.left = Math.min(0, -(r.right - (vw - 12)) / z0) + 'px';
+    var r2 = mg.getBoundingClientRect();
+    if (r2.left < 12) mg.style.left = (parseFloat(mg.style.left || '0') + (12 - r2.left) / z0) + 'px';
+    var z = mg.offsetHeight ? (mg.getBoundingClientRect().height / mg.offsetHeight) || 1 : 1; // page zoom (CSS zoom) scales rects
+    mg.style.maxHeight = Math.max(240, (vh - mg.getBoundingClientRect().top - 14) / z) + 'px';
+  }
   function topnavHtml() {
     return MENUS.map(function (m) {
       var gs = visibleGroups(m);
@@ -6500,8 +6542,8 @@ App.VIEW_CALLS = {
       var label = t(menuLabel(m, gs));
       if (count === 1) { var only = gs[0].items[0]; return '<div class="tn" data-menu="' + m.key + '"><a href="#" data-go="/' + only[0] + '">' + A.esc(label) + '</a></div>'; }
       // Home is one click: the word opens Home, the small arrow opens the other home pages
-      if (m.link) return '<div class="tn tn-link" data-menu="' + m.key + '"><a href="#" data-go="' + A.esc(A.homePath()) + '" class="tn-home">' + A.esc(label) + '</a><button type="button" class="tn-caret" aria-haspopup="true" aria-expanded="false" aria-label="' + A.esc(t('More')) + ' — ' + A.esc(label) + '"><span class="caret">▾</span></button><div class="mega" role="menu">' + megaHtml(gs) + '</div></div>';
-      return '<div class="tn" data-menu="' + m.key + '"><button type="button" aria-haspopup="true" aria-expanded="false">' + A.esc(label) + ' <span class="caret">▾</span></button><div class="mega" role="menu">' + megaHtml(gs) + '</div></div>';
+      if (m.link) return '<div class="tn tn-link" data-menu="' + m.key + '"><a href="#" data-go="' + A.esc(A.homePath()) + '" class="tn-home">' + A.esc(label) + '</a><button type="button" class="tn-caret" aria-haspopup="true" aria-expanded="false" aria-label="' + A.esc(t('More')) + ' — ' + A.esc(label) + '"><span class="caret">▾</span></button><div class="mega' + (menuFolded() ? ' folded' : '') + '" role="menu">' + megaHtml(gs) + '</div></div>';
+      return '<div class="tn" data-menu="' + m.key + '"><button type="button" aria-haspopup="true" aria-expanded="false">' + A.esc(label) + ' <span class="caret">▾</span></button><div class="mega' + (menuFolded() ? ' folded' : '') + '" role="menu">' + megaHtml(gs) + '</div></div>';
     }).join('');
   }
 
@@ -6514,17 +6556,30 @@ App.VIEW_CALLS = {
         // The menu stays open while the pointer travels from the button to the menu (a bridge + a short grace period),
         // and a click keeps it open until you click elsewhere or press Esc.
         var timer = null, pinned = false;
-        var open = function () { clearTimeout(timer); $$('.tn.open', nav).forEach(function (x) { if (x !== tn) { x.classList.remove('open', 'stay'); $('button', x).setAttribute('aria-expanded', 'false'); } }); tn.classList.add('open'); b.setAttribute('aria-expanded', 'true'); };
+        var open = function () { clearTimeout(timer); $$('.tn.open', nav).forEach(function (x) { if (x !== tn) { x.classList.remove('open', 'stay'); $('button', x).setAttribute('aria-expanded', 'false'); } }); tn.classList.add('open'); b.setAttribute('aria-expanded', 'true');  fitMega($('.mega', tn)); };
         var close = function () { clearTimeout(timer); pinned = false; tn.classList.remove('open', 'stay'); b.setAttribute('aria-expanded', 'false'); };
         var hover = function () { return window.matchMedia('(hover:hover)').matches; };
         b.onclick = function (e) { e.stopPropagation(); if (tn.classList.contains('open') && pinned) close(); else { open(); pinned = true; tn.classList.add('stay'); } };
-        tn.addEventListener('mouseenter', function () { if (!hover()) return; clearTimeout(timer); timer = setTimeout(open, $('.tn.open', nav) ? 0 : 60); });
-        tn.addEventListener('mouseleave', function () { if (!hover() || pinned) return; clearTimeout(timer); timer = setTimeout(close, 380); });
+        tn.addEventListener('mouseenter', function () {
+          if (!hover()) return; clearTimeout(timer);
+          var other = $('.tn.open', nav);
+          if (other && other !== tn) {
+            // another menu is open: the pointer may only be passing over this word on its way into that dropdown
+            clearTimeout(A._navSwitch); A._navSwitch = setTimeout(open, 300);
+          } else timer = setTimeout(open, other ? 0 : 60);
+        });
+        tn.addEventListener('mouseleave', function () { clearTimeout(A._navSwitch); if (!hover() || pinned || tn.classList.contains('stay')) return; clearTimeout(timer); timer = setTimeout(close, 380); });
+        var mg = $('.mega', tn);
+        if (mg) mg.addEventListener('mouseenter', function () { clearTimeout(A._navSwitch); clearTimeout(timer); });
+        // keyboard: leaving the menu with Tab closes it
+        tn.addEventListener('focusout', function (e) { if (e.relatedTarget && !tn.contains(e.relatedTarget)) close(); });
         tn.addEventListener('keydown', function (e) {
           if (e.key === 'Escape') { close(); b.focus(); }
           if ((e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') && e.target === b) { e.preventDefault(); open(); pinned = true; var f = $('.mega a', tn); if (f) f.focus(); }
-          if (e.key === 'ArrowDown' && e.target.closest('.mega a')) { e.preventDefault(); var all = $$('.mega a', tn), i = all.indexOf(e.target); if (all[i + 1]) all[i + 1].focus(); }
-          if (e.key === 'ArrowUp' && e.target.closest('.mega a')) { e.preventDefault(); var all2 = $$('.mega a', tn), j = all2.indexOf(e.target); if (j > 0) all2[j - 1].focus(); else b.focus(); }
+          var ITEMS = '.mega a, .mega [data-more-toggle]';
+          var vis = function () { return $$(ITEMS, tn).filter(function (x) { return x.offsetParent !== null; }); };
+          if (e.key === 'ArrowDown' && e.target.closest(ITEMS)) { e.preventDefault(); var all = vis(), i = all.indexOf(e.target); if (all[i + 1]) all[i + 1].focus(); }
+          if (e.key === 'ArrowUp' && e.target.closest(ITEMS)) { e.preventDefault(); var all2 = vis(), j = all2.indexOf(e.target); if (j > 0) all2[j - 1].focus(); else b.focus(); }
         });
       });
       if (!A._navDocClick) { A._navDocClick = true; document.addEventListener('click', function (e) { if (!e.target.closest('#topnav')) $$('#topnav .tn.open').forEach(function (x) { x.classList.remove('open', 'stay'); }); }); }
@@ -17015,6 +17070,8 @@ window.BN_DICT = {
 "Leave requests": "ছুটির আবেদন",
 "Leave requests and approvals": "ছুটির আবেদন ও অনুমোদন",
 "Left": "থাকল",
+"Custom fields": "কাস্টম ফিল্ড",
+"Your own boxes on clients, leads, tasks, payments… — no developer needed": "ক্লায়েন্ট, লিড, টাস্ক, পেমেন্ট… — নিজের ঘর, ডেভেলপার লাগবে না",
 "Nothing is recorded for this month yet. Record a payment or an expense and Home fills itself.": "এই মাসের কিছু এখনো লেখা হয়নি। একটা পেমেন্ট বা খরচ লিখলেই হোম নিজে নিজে ভরে যাবে।",
 "Left the job": "চাকরি ছেড়ে গেছেন",
 "left after expenses": "খরচের পর বাকি",
