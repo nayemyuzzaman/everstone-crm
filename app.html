@@ -4930,7 +4930,9 @@ App.VIEW_CALLS = {
         var data; try { data = JSON.parse(txt); } catch (e) { return A.toast('This is not valid JSON.', { error: true }); }
         var b = this; b.disabled = true; b.textContent = 'Importing…';
         A.rpc('import.run', { data: data }).then(function (r) {
-          $('#imOut').innerHTML = String(html`<div class="alert good">Imported ${r.clients} client(s), ${r.payments} payment(s), ${r.expenses} expense(s), ${r.cycles} old cycle(s). Skipped ${r.skipped} duplicate(s).</div>`);
+          var msg = 'Imported ' + r.clients + ' client(s), ' + r.payments + ' payment(s), ' + r.expenses + ' expense(s), ' + r.cycles + ' old cycle(s). Skipped ' + r.skipped + ' duplicate(s).';
+          $('#imOut').innerHTML = String(html`<div class="alert good">${msg}</div>`);
+          A.toast(msg); // reloadBoot below draws the page again (the note above goes with it), so the result also shows as a toast
           return A.reloadBoot();
         }).catch(A.fail).then(function () { b.disabled = false; b.textContent = 'Import'; });
       };
@@ -5701,6 +5703,7 @@ App.VIEW_CALLS = {
   /** Version history. Add a new entry at the TOP for every release (and the same in CHANGELOG.md). */
   var CHANGES = [
     { v: '2.5.0', date: '2026-12-20', items: [
+      'The demo now shows every section with made-up data, its live buttons work, and “📘 What to try” in the demo bar guides a new person through everything — perfect for training an intern.',
       'Menus show every page at once — everyday pages on the left, the rest (“More pages”) beside them; a long menu scrolls inside itself. “Fold the extra pages” hides the rest with one click, and the menu remembers your choice.',
       'You stay logged in: nothing logs you out by itself any more (the 30-minute and 8-hour log-outs are gone). Log out yourself, “Log out everywhere”, or a password change — only these end a login.',
       'Much faster: every page is kept on your own device (locked with your login), so pages open at once — even after closing the tab. Saving closes the form at once and the page updates itself. Logging out removes everything from the device.',
@@ -6404,7 +6407,8 @@ App.VIEW_CALLS = {
   }
   function railHtml() {
     var items = pins().filter(function (n) { return menuOf[n] && ok(n, menuOf[n].item); });
-    var rec = recent().filter(function (r) { return r.p && r.p.split('/').length > 2; }).slice(0, 5);
+    var seenR = {};
+    var rec = recent().filter(function (r) { if (!r.p || r.p.split('/').length <= 2) return false; var k = String(r.l || r.p); if (seenR[k]) return false; seenR[k] = 1; return true; }).slice(0, 5); // one line per page name (the tabs of one page are not listed three times)
     // v2.5: "+ New" and the Home buttons already add things; the Quick add list here is shown only when chosen in Appearance
     var quick = prefs().railQuick === 'on' ? quickList() : [];
     return '<div class="rail-only">' +
@@ -14899,7 +14903,9 @@ var DocHtml = (function () {
     rb.onclick = function (e) {
       e.stopPropagation();
       var old = bar.querySelector('.tr-menu'); if (old) { old.remove(); rb.setAttribute('aria-expanded', 'false'); return; }
-      var t2 = load(), list = t2.slice(0, -1).map(function (x, i) { return { x: x, i: i }; }).reverse();
+      var t2 = load(), seenL = {}, curL = (t2[t2.length - 1] || {}).l;
+      // newest first, one line per page name (tabs of one page, e.g. the SEO tools tabs, are not listed three times)
+      var list = t2.slice(0, -1).map(function (x, i) { return { x: x, i: i }; }).reverse().filter(function (s) { var k = String(s.x.l || s.x.p); if (seenL[k] || k === curL) return false; seenL[k] = 1; return true; });
       var m = document.createElement('div'); m.className = 'tr-menu'; m.setAttribute('role', 'menu');
       m.innerHTML = '<div class="h">' + A.esc(tt('Recent pages')) + '</div>';
       if (!list.length) m.insertAdjacentHTML('beforeend', '<div class="small muted" style="padding:8px 10px">Pages you open appear here.</div>');
@@ -16622,6 +16628,7 @@ window.BN_DICT = {
 "Currency the client paid in": "ক্লায়েন্ট কোন মুদ্রায় দিয়েছে",
 "Current password": "বর্তমান পাসওয়ার্ড",
 "Custom (not a client yet)": "আলাদা (এখনও ক্লায়েন্ট নয়)",
+"Custom fields": "কাস্টম ফিল্ড",
 "custom · demo": "কাস্টম · ডেমো",
 "Customers": "কাস্টমার",
 "Custom…": "নিজের মতো…",
@@ -17070,13 +17077,10 @@ window.BN_DICT = {
 "Leave requests": "ছুটির আবেদন",
 "Leave requests and approvals": "ছুটির আবেদন ও অনুমোদন",
 "Left": "থাকল",
-"Custom fields": "কাস্টম ফিল্ড",
-"Your own boxes on clients, leads, tasks, payments… — no developer needed": "ক্লায়েন্ট, লিড, টাস্ক, পেমেন্ট… — নিজের ঘর, ডেভেলপার লাগবে না",
-"Nothing is recorded for this month yet. Record a payment or an expense and Home fills itself.": "এই মাসের কিছু এখনো লেখা হয়নি। একটা পেমেন্ট বা খরচ লিখলেই হোম নিজে নিজে ভরে যাবে।",
-"Left the job": "চাকরি ছেড়ে গেছেন",
 "left after expenses": "খরচের পর বাকি",
 "Left bar hidden. Bring it back from the ☰ button or Appearance.": "বাঁ পাশের বার লুকানো হয়েছে। ☰ বোতাম বা Appearance থেকে ফিরিয়ে আনুন।",
 "Left on": "ছেড়েছেন",
+"Left the job": "চাকরি ছেড়ে গেছেন",
 "Left to share between partners": "পার্টনারদের মধ্যে ভাগের জন্য বাকি",
 "Let clients pay an invoice with bKash or a card from their invoice link. The money is checked with bKash / SSLCommerz before it is recorded, and a receipt is made at once.": "ক্লায়েন্টরা ইনভয়েস লিংক থেকে বিকাশ বা কার্ডে পেমেন্ট করতে পারবে। লেখার আগে টাকাটা বিকাশ / SSLCommerz দিয়ে যাচাই করা হয়, আর সাথে সাথে রিসিট তৈরি হয়।",
 "Let clients pay an invoice with bKash or a card from their invoice link. The money is checked with bKash / SSLCommerz before it is recorded.": "ক্লায়েন্টরা ইনভয়েস লিংক থেকে বিকাশ বা কার্ডে পেমেন্ট করতে পারবে। লেখার আগে টাকাটা বিকাশ / SSLCommerz দিয়ে যাচাই করা হয়।",
@@ -17378,6 +17382,7 @@ window.BN_DICT = {
 "Nothing given to you right now. 🎉": "এখন আপনাকে কিছু দেওয়া নেই। 🎉",
 "Nothing here.": "এখানে কিছু নেই।",
 "Nothing is due.": "কিছুই বাকি নেই।",
+"Nothing is recorded for this month yet. Record a payment or an expense and Home fills itself.": "এই মাসের কিছু এখনো লেখা হয়নি। একটা পেমেন্ট বা খরচ লিখলেই হোম নিজে নিজে ভরে যাবে।",
 "Nothing late": "কিছুই দেরি নেই",
 "Nothing new —": "নতুন কিছু নেই —",
 "nothing paid in advance": "অগ্রিম কিছু দেওয়া নেই",
@@ -18291,6 +18296,7 @@ window.BN_DICT = {
 "Your leads — who to call first": "আপনার লিড — আগে কাকে ফোন করবেন",
 "Your login is not linked to an employee record yet. Ask your manager (Team → edit you → link login).": "আপনার লগইন এখনও কোনো কর্মীর রেকর্ডের সাথে যুক্ত নয়। ম্যানেজারকে বলুন (Team → আপনাকে edit → link login)।",
 "Your manager has not set targets for this month yet.": "আপনার ম্যানেজার এ মাসের টার্গেট এখনও সেট করেননি।",
+"Your own boxes on clients, leads, tasks, payments… — no developer needed": "ক্লায়েন্ট, লিড, টাস্ক, পেমেন্ট… — নিজের ঘর, ডেভেলপার লাগবে না",
 "Your own message when someone is refused (optional)": "কাউকে ফিরিয়ে দিলে আপনার নিজের মেসেজ (ঐচ্ছিক)",
 "Your own service": "আপনার নিজের সার্ভিস",
 "Your question": "আপনার প্রশ্ন",
@@ -18628,7 +18634,8 @@ window.BN_PATTERNS = [
 ["{n} prepared", "{n}টি তৈরি"],
 ["Close the cycle {x}", "সাইকেল ক্লোজ করুন: {x}"],
 ["{x}: not in", "{x}: আসেনি"],
-["{x}: in since {x1}", "{x}: {x1} থেকে আছেন"]
+["{x}: in since {x1}", "{x}: {x1} থেকে আছেন"],
+["Imported {n1} client(s), {n2} payment(s), {n3} expense(s), {n4} old cycle(s). Skipped {n5} duplicate(s).", "{n1} জন ক্লায়েন্ট, {n2}টি পেমেন্ট, {n3}টি খরচ, {n4}টি পুরনো সাইকেল ইমপোর্ট হয়েছে। {n5}টি ডুপ্লিকেট বাদ দেওয়া হয়েছে।"]
 ];
 </script>
 
