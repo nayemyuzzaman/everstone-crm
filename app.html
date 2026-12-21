@@ -2631,7 +2631,7 @@ var App = (function () {
       $('#retry').onclick = render;
     });
   }
-  /** How fast each page really opened on this device (the last 300; shown in Help → Speed). */
+  /** How fast each page really opened on this device (the last 300; Help → "Speed" shows them). */
   function perfNote(name, ms, instant) {
     try {
       var k = 'el_perf', l = JSON.parse(localStorage.getItem(k) || '[]');
@@ -3872,7 +3872,7 @@ App.VIEW_CALLS = {
         { name: 'salary', label: 'Monthly salary (BDT)', type: 'money' },
         { name: 'pay_method', label: 'Paid by', type: 'select', options: A.setting('payment_methods'), empty: '—' },
         { name: 'account', label: 'Account / number', type: 'text' },
-        { name: 'status', label: 'Status', type: 'select', options: ['Active', 'On leave', 'Left'] },
+        { name: 'status', label: 'Status', type: 'select', options: ['Active', 'On leave', ['Left', 'Left the job']] },
         { name: 'user_id', label: 'Their login (for My day, attendance and payslips)', type: 'select', options: [['', 'Not linked']].concat((A.S.boot.users || []).map(function (u) { return [u.id, u.name + ' (' + u.username + ')']; })) },
         !vals.id ? { name: 'create_recurring', label: 'Add the salary as a monthly recurring expense (a draft appears every cycle)', type: 'checkbox', full: true } : null,
         !vals.id ? { name: 'salary_paid_by', label: 'Salary is usually paid from', type: 'select', options: A.holderOptions(true), show: function (v) { return v.create_recurring; } } : null,
@@ -4266,7 +4266,7 @@ App.VIEW_CALLS = {
             { label: 'Name', lead: true, render: function (e) { return html`<b>${e.name}</b><div class="tiny muted">${e.designation}</div>`; } },
             { label: 'Phone', render: function (e) { return e.phone; } },
             { label: 'Joined', render: function (e) { return A.date(e.join_date); } },
-            { label: 'Status', render: function (e) { return A.statusBadge(e.status); } },
+            { label: 'Status', render: function (e) { return A.statusBadge(e.status === 'Left' ? 'Left the job' : e.status); } },
             { label: 'Salary', money: true, key: 'salary' }
           ]
         }));
@@ -6034,6 +6034,10 @@ App.VIEW_CALLS = {
        <li>When a task is finished, tick the box on the left.</li>
        <li>While working: write a note, choose the %, press <span class="kbd">Save</span>. Ticking “Tell the client” shows the update in the client's portal.</li></ul>`] },
 
+    { id: 'speed', who: 'team', t: ['গতি — এই যন্ত্রে পেজ কত দ্রুত খুলছে', 'Speed — how fast pages open on this device'], b: [
+      `<p>অ্যাপ প্রতিটি পেজ খোলার সময় মাপে (এই যন্ত্রে, শেষ ৩০০টি)। ০–৫০ মিলিসেকেন্ড মানে পেজটা যন্ত্র থেকেই খুলেছে — এক পলকে।</p><div data-perf></div>`,
+      `<p>The app measures every page open on this device (the last 300). 0–50 ms means the page opened from the device itself — in a blink.</p><div data-perf></div>`
+    ] },
     { id: 'faq', who: 'team', t: ['প্রশ্ন ও সমস্যা', 'Questions and problems'], b: [
       `<details><summary>লগইন করতে কয়েক সেকেন্ড লাগে কেন?</summary><p>পাসওয়ার্ড খুব শক্তভাবে যাচাই করা হয় (১০,০০০ বার হ্যাশ), যাতে কেউ চুরি করে ভাঙতে না পারে। একবার লগইন ৮ ঘণ্টা চলে।</p></details>
        <details><summary>“Session ended” দেখাচ্ছে</summary><p>২.৫ থেকে নিজে নিজে লগ আউট হয় না — লগ আউট বাটন চাপলে, পাসওয়ার্ড বদলালে বা “সব জায়গা থেকে লগ আউট” করলে তবেই সেশন শেষ হয়। পুরোনো সংস্করণে বা ৮ ঘণ্টা পর নিজে লগআউট হয়। আবার লগইন করুন।</p></details>
@@ -6105,6 +6109,22 @@ App.VIEW_CALLS = {
       if (window.matchMedia && window.matchMedia('(max-width: 800px)').matches) $('#hpGrid').style.gridTemplateColumns = 'minmax(0,1fr)';
       $$('[data-lang]', v).forEach(function (b) { b.onclick = function () { try { localStorage.setItem('el_help_lang', b.getAttribute('data-lang')); } catch (e) { /* ignore */ } A.refresh(); }; });
       $$('[data-sec]', v).forEach(function (a) { a.onclick = function (e) { e.preventDefault(); e.stopPropagation(); var t = $('#help-' + a.getAttribute('data-sec')); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
+      // Speed: what this device really measured (written by perfNote in app_core)
+      var pv = $('[data-perf]', v);
+      if (pv) {
+        var perf = []; try { perf = JSON.parse(localStorage.getItem('el_perf') || '[]'); } catch (e) { perf = []; }
+        if (!perf.length) pv.innerHTML = '<p class="muted small">' + (li ? 'No measurements yet — open a few pages first.' : 'এখনো মাপা হয়নি — আগে কয়েকটা পেজ খুলুন।') + '</p>';
+        else {
+          var inst = perf.filter(function (x) { return x[1] <= 120; }).length;
+          var by = {};
+          perf.slice(-120).forEach(function (x) { (by[x[0]] = by[x[0]] || []).push(x[1]); });
+          var rows = Object.keys(by).map(function (n) { var a2 = by[n]; return [n, Math.round(a2.reduce(function (p2, c) { return p2 + c; }, 0) / a2.length), a2.length]; })
+            .sort(function (x, y) { return y[1] - x[1]; }).slice(0, 15);
+          pv.innerHTML = '<p><b>' + Math.round(inst * 100 / perf.length) + '%</b> ' + (li ? 'of the last ' + perf.length + ' page opens were instant (120 ms or less).' : 'গত ' + perf.length + 'টি পেজ খোলার মধ্যে এক পলকে খুলেছে (১২০ মি.সে. বা কম)।') +
+            '</p><table class="tbl"><thead><tr><th>' + (li ? 'Page' : 'পেজ') + '</th><th style="text-align:right">' + (li ? 'Usual time' : 'সাধারণত লাগে') + '</th><th style="text-align:right">' + (li ? 'Opens' : 'কতবার') + '</th></tr></thead><tbody>' +
+            rows.map(function (r) { return '<tr><td>' + A.esc(r[0]) + '</td><td style="text-align:right">' + r[1] + ' ms</td><td style="text-align:right">' + r[2] + '</td></tr>'; }).join('') + '</tbody></table>';
+        }
+      }
       if (ctx.arg) setTimeout(function () { var t = $('#help-' + ctx.arg); if (t) t.scrollIntoView({ block: 'start' }); }, 50);
     }
   });
@@ -6835,10 +6855,12 @@ App.VIEW_CALLS = {
         var arrow = function (now, before, goodUp) { if (!before) return ''; var p = Math.round((now - before) * 100 / Math.abs(before)); if (!isFinite(p)) return ''; var up = p >= 0; return html`<span class="${(goodUp ? up : !up) ? 'up' : 'down'}">${up ? '▲' : '▼'} ${Math.abs(p)}%</span>`; };
         // one plain sentence
         var say = '';
-        if (!inN && !outN) say = 'Nothing is recorded for this month yet. Record a payment or an expense and Home fills itself.';
+        if (!inN && !outN) say = (A.bn || function (x) { return x; })('Nothing is recorded for this month yet. Record a payment or an expense and Home fills itself.');
         else {
-          say = 'This month you ' + (inPrev ? (inN >= inPrev ? 'earned more than' : 'earned less than') + ' last month (' + A.money(inPrev) + ')' : 'earned ' + A.money(inN)) + (left >= 0 ? ', and ' + A.money(left) + ' is left after costs.' : ', and costs are ' + A.money(-left) + ' more than what came in.');
-          if (mo && mo.best && mo.best.label) say += ' Best month: ' + String(mo.best.label).split(' – ')[0].replace(/^\d+ /, '') + '.';
+          var bn = A.bn || function (x) { return x; }; // each small sentence has its own Bangla
+          say = bn(inPrev ? (inN >= inPrev ? 'You earned more than last month (' + A.money(inPrev) + ').' : 'You earned less than last month (' + A.money(inPrev) + ').') : 'You earned ' + A.money(inN) + ' this month.')
+            + ' ' + bn(left >= 0 ? A.money(left) + ' is left after costs.' : 'Costs are ' + A.money(-left) + ' more than what came in.');
+          if (mo && mo.best && mo.best.label) say += ' ' + bn('Best month: ' + String(mo.best.label).split(' – ')[0].replace(/^\d+ /, '') + '.');
         }
         // who owes me — the most days late first
         // (d.dues: the total, count and oldest of EVERY client who owes, worked out on the server; topDue is only the 40 biggest)
@@ -8266,7 +8288,16 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
       currency: inv.currency, signer_id: inv.signer_id, project_id: inv.project_id, source: inv.source === 'bills' ? 'bills' : inv.source, body: bodyText, _restored: true };
   };
 
-  function copy(text) { try { navigator.clipboard.writeText(text); } catch (e) { var ta = el('<textarea></textarea>'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e2) { /* manual */ } ta.remove(); } }
+  function copy(text) {
+    function fallback() { try { var ta = el('<textarea style="position:fixed;opacity:0"></textarea>'); ta.value = text; document.body.appendChild(ta); ta.select(); var ok = document.execCommand('copy'); ta.remove(); return ok; } catch (e) { return false; } }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        // writeText refuses LATER (a promise), so a blocked clipboard must fall back then — never claim "copied" wrongly
+        return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return Promise.resolve(fallback()); });
+      }
+    } catch (e) { /* fall through */ }
+    return Promise.resolve(fallback());
+  }
   A.copy = copy;
 
   // ============================================== QUOTATIONS & AGREEMENTS ==
@@ -9137,7 +9168,7 @@ input.kv-rin.changed { border-color: var(--teal) !important; box-shadow: 0 0 0 3
 (function () {
   var A = App, S = A.S, html = A.html, raw = A.raw, $ = A.$, $$ = A.$$, el = A.el;
   var guide = A.guide || function () { return ''; };
-  var copy = function (t) { if (A.copy) A.copy(t); A.toast('Copied.'); };
+  var copy = function (t) { Promise.resolve(A.copy ? A.copy(t) : false).then(function (ok) { A.toast(ok === false ? 'The browser did not allow copying — select it and press Ctrl+C.' : 'Copied.', { error: ok === false }); }); };
   var ROLE_NAMES = { admin: 'Admins', manager: 'Managers', editor: 'Editors', viewer: 'Viewers', staff: 'Team members', client: 'Clients' };
   function dot(ok, warn) { return html`<span class="cx-dot${ok ? ' ok' : ''}" style="${warn ? 'background:#eb8909' : ''}"></span>`; }
   function copyRow(val, note) { return html`<div class="gcopy"><code>${val}</code><button class="btn sm" type="button" data-copy="${val}">Copy</button>${note ? html`<span class="tiny muted">${note}</span>` : ''}</div>`; }
@@ -10508,7 +10539,7 @@ var DocHtml = (function () {
       var f = b.getAttribute('data-f'), share = !!($('[data-share]', box) && $('[data-share]', box).checked);
       if (f === 'link') {
         b.disabled = true;
-        A.rpc('docs.share', { kind: kind === 'receipt' ? 'receipt' : kind, id: id }).then(function (r) { if (A.copy) A.copy(r.url); A.toast('Live link copied: ' + r.url, { link: r.url }); }).catch(A.fail).then(function () { b.disabled = false; });
+        A.rpc('docs.share', { kind: kind === 'receipt' ? 'receipt' : kind, id: id }).then(function (r) { if (A.copy) Promise.resolve(A.copy(r.url)).then(function (ok) { if (ok === false) A.toast('The browser did not allow copying — select the link and press Ctrl+C.', { error: true }); }); A.toast('Live link copied: ' + r.url, { link: r.url }); }).catch(A.fail).then(function () { b.disabled = false; });
         return;
       }
       if (f === 'pdf') { b.disabled = true; A.rpc('docs.pdf', { kind: kind, id: id }, { direct: true }).then(function (pf) { A.previewPdf(pf); }).catch(A.fail).then(function () { b.disabled = false; }); return; }
@@ -13904,7 +13935,7 @@ var DocHtml = (function () {
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
   function copy(text, what) {
     var done = function () { A.toast((what || 'Link') + ' copied.'); };
-    try { if (A.copy) { A.copy(text); done(); return; } navigator.clipboard.writeText(text).then(done, function () { A.toast('Select it and copy.'); }); } catch (e) { A.toast('Select it and copy.'); }
+    try { if (A.copy) { Promise.resolve(A.copy(text)).then(function (ok) { if (ok === false) A.toast('The browser did not allow copying — select the link and press Ctrl+C.', { error: true }); else done(); }); return; } navigator.clipboard.writeText(text).then(done, function () { A.toast('Select it and copy.'); }); } catch (e) { A.toast('Select it and copy.'); }
   }
   function tile(k, v, s, cls) { return html`<div class="gr-tile ${cls || ''}"><div class="k">${k}</div><div class="v">${v}</div>${s ? html`<div class="s">${s}</div>` : ''}</div>`; }
   function off(view) { var h = S.boot && S.boot.hiddenViews; return !!(h && h.indexOf(view) >= 0); }
@@ -14791,6 +14822,7 @@ var DocHtml = (function () {
     [250, 900, 2500].forEach(function (ms) { setTimeout(function () { if (seq !== S.renderSeq) return; var h = document.querySelector('#view .page-head h1'); if (!h) return; var txt = h.textContent.replace(/\s+/g, ' ').trim().slice(0, 48); var t2 = load(); var last = t2[t2.length - 1]; if (last && last.p === p && txt && last.l !== txt) { last.l = txt; save(t2); if (!document.querySelector('#trail .tr-menu')) draw(t2); } }, ms); });
   }
   function draw(t) {
+    if (document.querySelector('#trail .tr-menu')) return; // the Recent list is open: leave it under the pointer
     var view = document.getElementById('view');
     if (!view) return;
     var bar = document.getElementById('trail');
@@ -16982,7 +17014,9 @@ window.BN_DICT = {
 "Leave left this year": "এ বছর বাকি ছুটি",
 "Leave requests": "ছুটির আবেদন",
 "Leave requests and approvals": "ছুটির আবেদন ও অনুমোদন",
-"Left": "ছেড়ে গেছেন",
+"Left": "থাকল",
+"Nothing is recorded for this month yet. Record a payment or an expense and Home fills itself.": "এই মাসের কিছু এখনো লেখা হয়নি। একটা পেমেন্ট বা খরচ লিখলেই হোম নিজে নিজে ভরে যাবে।",
+"Left the job": "চাকরি ছেড়ে গেছেন",
 "left after expenses": "খরচের পর বাকি",
 "Left bar hidden. Bring it back from the ☰ button or Appearance.": "বাঁ পাশের বার লুকানো হয়েছে। ☰ বোতাম বা Appearance থেকে ফিরিয়ে আনুন।",
 "Left on": "ছেড়েছেন",
@@ -18461,6 +18495,9 @@ window.BN_PATTERNS = [
 ["You earned less than last month ({x}).", "আপনি গত মাসের চেয়ে কম আয় করেছেন ({x})।"],
 ["You earned more than last month ({x}).", "আপনি গত মাসের চেয়ে বেশি আয় করেছেন ({x})।"],
 ["Best month: {x}.", "সেরা মাস: {x}।"],
+["You earned {x} this month.", "এই মাসে আয় করেছেন {x}।"],
+["{x} is left after costs.", "খরচের পরে {x} থাকল।"],
+["Costs are {x} more than what came in.", "যা এসেছে তার চেয়ে খরচ {x} বেশি।"],
 ["month ({x})", "মাস ({x})"],
 ["My month ({x})", "আমার মাস ({x})"],
 ["{n} open tasks, {n1} late", "{n}টি চলমান টাস্ক, {n1}টি দেরিতে"],
